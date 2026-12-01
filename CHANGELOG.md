@@ -1,5 +1,12 @@
 # Nhật ký thay đổi
 
+## 1.2.61+65
+
+- Sửa lỗi widget không đọc được dữ liệu trên bản cài mới / targetSdk 36 (bỏ `HomeWidgetLaunchIntent.getActivity` gây crash `IllegalArgumentException` trên Android 15/16, đồng bộ trực tiếp trong `onUpdate`).
+- Trạng thái rỗng trung thực cho widget: hiện "Chưa có thuốc — chạm để thêm thuốc" (chạm mở màn Thêm thuốc), ẩn nút "Đã uống lần này" khi chưa có lịch.
+- Ô "Đơn giá mỗi vỉ (đ)" trong hộp thoại Ghi/Sửa lần mua tự phân tách phần nghìn bằng dấu chấm (vd `210.000`).
+- Footer Cài đặt đọc đúng phiên bản thật từ ứng dụng (`1.2.61+65`).
+
 ## 1.2.60+63
 
 - Hai thẻ KPI "Tuân thủ tuần này" và "Uống đúng giờ" trên màn Thống kê luôn cao bằng nhau.

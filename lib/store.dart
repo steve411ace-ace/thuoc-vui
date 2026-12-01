@@ -145,14 +145,39 @@ class ThuocStore extends ChangeNotifier {
   Map<String, DoseLog> logs = {};
   AppSettings settings = AppSettings();
   bool loaded = false;
+  String appVersion =
+      const String.fromEnvironment('APP_VERSION', defaultValue: '1.2.61');
+  String appBuild =
+      const String.fromEnvironment('APP_BUILD', defaultValue: '65');
 
   Future<void> init() async {
     await _load();
+    await loadAppVersion();
     await _initNotifications();
     loaded = true;
     notifyListeners();
     await rescheduleAll();
     await updateHomeWidget();
+  }
+
+  Future<void> loadAppVersion() async {
+    try {
+      const channel = MethodChannel('thuoc_vui/reminders');
+      final info = await channel.invokeMapMethod<String, dynamic>('getAppVersion');
+      final version = info?['version'] as String?;
+      final build = info?['buildNumber'] as String?;
+      if (version != null && version.isNotEmpty) appVersion = version;
+      if (build != null && build.isNotEmpty) appBuild = build;
+    } catch (_) {}
+  }
+
+  Future<bool> consumeOpenAddMedicine() async {
+    try {
+      const channel = MethodChannel('thuoc_vui/reminders');
+      return await channel.invokeMethod<bool>('consumeOpenAddMedicine') ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _load() async {
@@ -1197,7 +1222,7 @@ class ThuocStore extends ChangeNotifier {
           'next_text',
           next == null
               ? (slots.isEmpty
-                  ? tr('Thêm thuốc để Pip nhắc bạn nhé!', 'Add a medicine so Pip can remind you!')
+                  ? tr('Chưa có thuốc — chạm để thêm thuốc', 'No medicines yet — tap to add')
                   : tr('🎉 Đã xong hôm nay!', '🎉 All done for today!'))
               : '${next.medicine.formEmoji} ${next.medicine.name} — ${next.medicine.dose}');
       final nextRem = next == null ? null : remainingPills(next.medicine);
@@ -1245,6 +1270,7 @@ class ThuocStore extends ChangeNotifier {
       }
       await HomeWidget.saveWidgetData<String>('done_detail', doneLines.join('\n'));
       await HomeWidget.saveWidgetData<String>('all_done', next == null && slots.isNotEmpty ? '1' : '0');
+      await HomeWidget.saveWidgetData<String>('is_empty', slots.isEmpty ? '1' : '0');
       await settings.saveWidgetAppearance();
       await HomeWidget.saveWidgetData<String>('widget_opacity', settings.widgetOpacity.toString());
       await HomeWidget.saveWidgetData<String>('progress_pct', slots.isEmpty ? '0' : ((completed * 100) ~/ slots.length).toString());

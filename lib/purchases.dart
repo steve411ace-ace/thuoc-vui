@@ -1,14 +1,67 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'home_style.dart';
 import 'models.dart';
 import 'store.dart';
 import 'strings.dart';
 
-String formatPurchaseMoney(int amount) => '${amount.toString().replaceAllMapped(
+String formatThousands(int amount) => amount.toString().replaceAllMapped(
       RegExp(r'\d(?=(\d{3})+$)'),
       (match) => '${match[0]}.',
-    )} ${tr('đ', 'VND')}';
+    );
+
+int? parseThousandsInt(String? raw) {
+  if (raw == null) return null;
+  final cleaned = raw.trim().replaceAll('.', '');
+  if (cleaned.isEmpty) return null;
+  return int.tryParse(cleaned, radix: 10);
+}
+
+class ThousandsSeparatorInputFormatter extends TextInputFormatter {
+  const ThousandsSeparatorInputFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final digitsOnly = newValue.text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digitsOnly.isEmpty) {
+      return const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+      );
+    }
+    final normalized = digitsOnly.replaceFirst(RegExp(r'^0+(?=\d)'), '');
+    final formatted = normalized.replaceAllMapped(
+      RegExp(r'\d(?=(\d{3})+$)'),
+      (match) => '${match[0]}.',
+    );
+    final digitsBeforeCursor = newValue.selection.end <= 0
+        ? 0
+        : newValue.text
+            .substring(0, newValue.selection.end.clamp(0, newValue.text.length))
+            .replaceAll(RegExp(r'[^0-9]'), '')
+            .length;
+    final leadingZerosStripped = digitsOnly.length - normalized.length;
+    final targetDigits = (digitsBeforeCursor - leadingZerosStripped)
+        .clamp(0, normalized.length);
+    var offset = 0;
+    var seenDigits = 0;
+    while (offset < formatted.length && seenDigits < targetDigits) {
+      if (formatted[offset] != '.') seenDigits++;
+      offset++;
+    }
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: offset),
+    );
+  }
+}
+
+String formatPurchaseMoney(int amount) =>
+    '${formatThousands(amount)} ${tr('đ', 'VND')}';
 
 String _purchaseDateKey(DateTime date) => todayKey(date).padLeft(10, '0');
 
@@ -334,7 +387,7 @@ class _PurchaseFormDialogState extends State<_PurchaseFormDialog> {
     _price = purchase?.pricePerBox ??
         _suggestedPriceFor(widget.store.purchases, _selectedMedicine);
     _pills = purchase?.pillsPerBox ?? 10;
-    _priceController = TextEditingController(text: _price.toString());
+    _priceController = TextEditingController(text: formatThousands(_price));
   }
 
   @override
@@ -393,7 +446,7 @@ class _PurchaseFormDialogState extends State<_PurchaseFormDialog> {
                     final suggested =
                         _suggestedPriceFor(widget.store.purchases, value);
                     _price = suggested;
-                    _priceController.text = suggested.toString();
+                    _priceController.text = formatThousands(suggested);
                   }
                 });
               },
@@ -409,6 +462,7 @@ class _PurchaseFormDialogState extends State<_PurchaseFormDialog> {
               (value) => _price = value,
               controller: _priceController,
               onChanged: (_) => _priceEdited = true,
+              useThousandsSeparator: true,
             ),
             const SizedBox(height: 12),
             _numberField(
@@ -457,17 +511,29 @@ Widget _numberField(
   ValueChanged<int> onSaved, {
   TextEditingController? controller,
   ValueChanged<String>? onChanged,
+  bool useThousandsSeparator = false,
 }) {
   return TextFormField(
     controller: controller,
     initialValue: controller == null ? initialValue : null,
     decoration: InputDecoration(labelText: label),
     keyboardType: TextInputType.number,
+    inputFormatters: useThousandsSeparator
+        ? const [ThousandsSeparatorInputFormatter()]
+        : null,
     onChanged: onChanged,
     validator: (value) {
-      final number = int.tryParse(value?.trim() ?? '', radix: 10);
-      return number == null || number < min ? tr('Nhập số nguyên ≥ $min', 'Enter an integer ≥ $min') : null;
+      final number = useThousandsSeparator
+          ? parseThousandsInt(value)
+          : int.tryParse(value?.trim() ?? '', radix: 10);
+      return number == null || number < min
+          ? tr('Nhập số nguyên ≥ $min', 'Enter an integer ≥ $min')
+          : null;
     },
-    onSaved: (value) => onSaved(int.parse(value!.trim(), radix: 10)),
+    onSaved: (value) => onSaved(
+      useThousandsSeparator
+          ? parseThousandsInt(value)!
+          : int.parse(value!.trim(), radix: 10),
+    ),
   );
 }

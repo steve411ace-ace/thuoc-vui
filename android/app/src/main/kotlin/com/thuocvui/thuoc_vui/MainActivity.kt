@@ -1,13 +1,38 @@
 package com.thuocvui.thuoc_vui
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+  private var pendingOpenAddMedicine = false
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    captureWidgetIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    captureWidgetIntent(intent)
+  }
+
+  private fun captureWidgetIntent(intent: Intent?) {
+    if (intent == null) return
+    if (intent.action == ThuocVuiWidgetProvider.ACTION_OPEN_ADD_MEDICINE ||
+        intent.getBooleanExtra(ThuocVuiWidgetProvider.EXTRA_OPEN_ADD_MEDICINE, false)) {
+      pendingOpenAddMedicine = true
+      intent.removeExtra(ThuocVuiWidgetProvider.EXTRA_OPEN_ADD_MEDICINE)
+    }
+  }
+
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     // Kênh native cho báo lại: Dart gửi danh sách báo thức, native đặt
@@ -76,6 +101,31 @@ class MainActivity : FlutterActivity() {
                     result.success(false)
                   }
                 }
+              }
+              "consumeOpenAddMedicine" -> {
+                val shouldOpen = pendingOpenAddMedicine
+                pendingOpenAddMedicine = false
+                result.success(shouldOpen)
+              }
+              "getAppVersion" -> {
+                val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                  packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                  @Suppress("DEPRECATION")
+                  packageManager.getPackageInfo(packageName, 0)
+                }
+                val buildCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                  pkgInfo.longVersionCode.toString()
+                } else {
+                  @Suppress("DEPRECATION")
+                  pkgInfo.versionCode.toString()
+                }
+                result.success(
+                    mapOf(
+                        "version" to (pkgInfo.versionName ?: ""),
+                        "buildNumber" to buildCode,
+                    ),
+                )
               }
               else -> result.notImplemented()
             }

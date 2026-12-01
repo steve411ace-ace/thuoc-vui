@@ -20,7 +20,6 @@ import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.Toast
-import es.antonborri.home_widget.HomeWidgetLaunchIntent
 import es.antonborri.home_widget.HomeWidgetProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,6 +32,8 @@ import kotlin.math.roundToInt
 class ThuocVuiWidgetProvider : HomeWidgetProvider() {
   companion object {
     const val ACTION_CHECKIN = "com.thuocvui.thuoc_vui.ACTION_CHECKIN"
+    const val ACTION_OPEN_ADD_MEDICINE = "com.thuocvui.thuoc_vui.ACTION_OPEN_ADD_MEDICINE"
+    const val EXTRA_OPEN_ADD_MEDICINE = "open_add_medicine"
 
     private const val PILL_TEAL = 0xFF0D9488.toInt()
     private const val PILL_TEAL_DARK = 0xFF0F766E.toInt()
@@ -58,16 +59,15 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
       appWidgetIds: IntArray,
       widgetData: SharedPreferences,
   ) {
-    // 1.2.30: dữ liệu widget được đóng dấu ngày (widget_date) ở
-    // Dart updateHomeWidget() và ở các hàm Kotlin ghi widget. Qua
-    // nửa đêm mà dấu ngày cũ thì tính lại từ log rồi mới vẽ, vì
-    // chu kỳ vẽ 30 phút trước đây chỉ vẽ lại chuỗi cũ nên widget
-    // giữ nguyên trạng thái hôm qua cho tới khi mở app. Hàm cập
-    // nhật đã tự gọi refreshWidget nên vẽ lại ở lần onUpdate sau.
+    // 1.2.30 / 1.2.61: dữ liệu widget được đóng dấu ngày (widget_date) ở
+    // Dart updateHomeWidget() và ở các hàm Kotlin ghi widget. Nếu chưa có
+    // dữ liệu hôm nay (cài mới hoặc qua nửa đêm), đồng bộ trực tiếp từ
+    // FlutterSharedPreferences rồi tiếp tục vẽ ngay các appWidgetIds đang
+    // được yêu cầu (không return sớm qua getAppWidgetIds để tránh bỏ sót
+    // widget vừa mới thêm vào màn hình chính).
     val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     if (widgetData.getString("widget_date", null) != todayStr) {
-      val refreshed = try { updateWidgetFromCurrentLogs(context) } catch (_: Exception) { false }
-      if (refreshed) return
+      try { syncWidgetDataFromCurrentLogs(context) } catch (_: Exception) {}
     }
     val langEn = WidgetLang.isEn(context)
     appWidgetIds.forEach { widgetId ->
@@ -135,13 +135,23 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
         val mainText = if (isDark) COLOR_TEXT_DARK else COLOR_TEXT_LIGHT
         val mutedText = if (isDark) COLOR_MUTED_DARK else COLOR_MUTED_LIGHT
 
-        val openIntent = HomeWidgetLaunchIntent.getActivity(context, MainActivity::class.java)
+        // 1.2.61: KHÔNG dùng HomeWidgetLaunchIntent.getActivity() của
+        // home_widget 0.7.0 vì nó gắn MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+        // vào PendingIntent.getActivity(), gây IllegalArgumentException trên
+        // Android 15/16 với targetSdk >= 35 khiến onUpdate() chết trước khi
+        // kịp gọi updateAppWidget().
+        val allDone = widgetData.getString("all_done", null) == "1"
+        val isEmptyState = !allDone && (
+            widgetData.getString("is_empty", null) == "1" ||
+                (widgetData.getString("next_text", null) == null &&
+                    widgetData.getString("widget_date", null) == null)
+            )
+        val openIntent = buildLaunchAppIntent(context, openAddMedicine = isEmptyState)
         setOnClickPendingIntent(R.id.widget_container, openIntent)
 
         // Hero Bento Gradient Card (gộp tên app + đồng hồ TextClock ở dòng đầu)
         // + vòng tròn tiến độ 42dp chỉ hiện % (không mặt Pip).
         val pct = (widgetData.getString("progress_pct", null)?.toIntOrNull() ?: 0).coerceIn(0, 100)
-        val allDone = widgetData.getString("all_done", null) == "1"
         setImageViewBitmap(R.id.widget_hero_bg, heroBackgroundBitmap(heroColors))
         setImageViewBitmap(R.id.widget_progress_ring, progressRingBitmap(context, pct))
         setTextViewText(R.id.widget_ring_pct, "$pct%")
@@ -149,9 +159,18 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
             R.id.widget_hero_kicker,
             WidgetLang.tr("Tiến độ hôm nay", "Today's progress", langEn),
         )
-        setTextViewText(R.id.widget_progress, widgetData.getString("progress", null) ?: "Thuốc Vui")
+        setTextViewText(
+            R.id.widget_progress,
+            widgetData.getString("progress", null)
+                ?: WidgetLang.tr("Chưa có thuốc hôm nay", "No medicines today", langEn),
+        )
 
-        val pipMessage = widgetData.getString("pip_message", null) ?: WidgetLang.tr("😊 Pip đang nhắc bạn uống thuốc đúng giờ nhé!", "😊 Pip is reminding you to take your medicine on time!", langEn)
+        val pipMessage = widgetData.getString("pip_message", null)
+            ?: WidgetLang.tr(
+                "😊 Thêm thuốc để Pip nhắc bạn nhé!",
+                "😊 Add a medicine so Pip can remind you!",
+                langEn,
+            )
         val hasMoodPrefix = pipMessage.startsWith("🥳 ") ||
             pipMessage.startsWith("😟 ") ||
             pipMessage.startsWith("😊 ")
@@ -190,10 +209,44 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
               maxItems = if (isTall) 3 else 1,
               langEn = langEn,
           )
+        } else if (isEmptyState) {
+          setViewVisibility(R.id.widget_done_card, View.GONE)
+          setViewVisibility(R.id.widget_next_card, View.VISIBLE)
+          setViewVisibility(R.id.widget_checkin_row, View.GONE)
+
+          setInt(
+              R.id.widget_next_card,
+              "setBackgroundResource",
+              if (isDark) R.drawable.next_card_dark else R.drawable.next_card_light,
+          )
+          val boxAlpha = if (isDark) 0.20f else 0.14f
+          setInt(R.id.widget_shape_box_bg, "setColorFilter", shapeAccent)
+          setFloat(R.id.widget_shape_box_bg, "setAlpha", boxAlpha)
+          setInt(R.id.widget_shape_icon, "setColorFilter", shapeAccent)
+
+          setTextViewText(
+              R.id.widget_next_tag,
+              WidgetLang.tr("CHƯA CÓ LỊCH HÔM NAY", "NO SCHEDULE TODAY", langEn),
+          )
+          setTextColor(R.id.widget_next_tag, mutedText)
+          setInt(R.id.widget_next_tag, "setBackgroundResource", 0)
+          setViewPadding(R.id.widget_next_tag, 0, 0, 0, 0)
+
+          val emptyText = widgetData.getString("next_text", null)
+              ?: WidgetLang.tr(
+                  "Chưa có thuốc — chạm để thêm thuốc",
+                  "No medicines yet — tap to add",
+                  langEn,
+              )
+          setTextViewText(R.id.widget_next, emptyText)
+          setTextColor(R.id.widget_next, mainText)
+          setViewVisibility(R.id.widget_next_time, View.GONE)
+          setOnClickPendingIntent(R.id.widget_next_card, openIntent)
         } else {
           setViewVisibility(R.id.widget_done_card, View.GONE)
           setViewVisibility(R.id.widget_next_card, View.VISIBLE)
           setViewVisibility(R.id.widget_checkin_row, View.VISIBLE)
+          setOnClickPendingIntent(R.id.widget_next_card, openIntent)
 
           val isOutOfStock = widgetData.getString("next_out_of_stock", null) == "1"
           setInt(
@@ -230,7 +283,7 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
             setViewPadding(R.id.widget_next_tag, 0, 0, 0, 0)
           }
 
-          val nextText = widgetData.getString("next_text", null) ?: WidgetLang.tr("Mở app để xem lịch hôm nay", "Open the app to see today's schedule", langEn)
+          val nextText = widgetData.getString("next_text", null) ?: WidgetLang.tr("Chưa có thuốc — chạm để thêm thuốc", "No medicines yet — tap to add", langEn)
           val nextTime = widgetData.getString("next_time", null) ?: ""
           setTextViewText(R.id.widget_next, nextText)
           setTextColor(R.id.widget_next, mainText)
@@ -296,6 +349,25 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
     val prefs = context.getSharedPreferences("HomeWidgetPreferences", Context.MODE_PRIVATE)
     onUpdate(context, appWidgetManager, intArrayOf(appWidgetId), prefs)
+  }
+
+  private fun buildLaunchAppIntent(context: Context, openAddMedicine: Boolean = false): PendingIntent {
+    val intent = Intent(context, MainActivity::class.java).apply {
+      action = if (openAddMedicine) ACTION_OPEN_ADD_MEDICINE else Intent.ACTION_MAIN
+      if (!openAddMedicine) {
+        addCategory(Intent.CATEGORY_LAUNCHER)
+      }
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+          Intent.FLAG_ACTIVITY_CLEAR_TOP or
+          Intent.FLAG_ACTIVITY_SINGLE_TOP
+      if (openAddMedicine) {
+        putExtra(EXTRA_OPEN_ADD_MEDICINE, true)
+      }
+    }
+    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+        if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+    val requestCode = if (openAddMedicine) 1001 else 1000
+    return PendingIntent.getActivity(context, requestCode, intent, flags)
   }
 
   private fun bindDoneItems(
@@ -733,7 +805,13 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
           else "Hôm nay: $completed/${slots.size} lần • đúng giờ $onTime lần"
         })
     if (following == null) {
-      widgetPrefs.putString("next_text", if (langEn) { if (slots.isEmpty()) "Add a medicine so Pip can remind you!" else "🎉 All done for today!" } else { if (slots.isEmpty()) "Thêm thuốc để Pip nhắc bạn nhé!" else "🎉 Đã xong hôm nay!" })
+      widgetPrefs.putString(
+          "next_text",
+          if (langEn) {
+            if (slots.isEmpty()) "No medicines yet — tap to add" else "🎉 All done for today!"
+          } else {
+            if (slots.isEmpty()) "Chưa có thuốc — chạm để thêm thuốc" else "🎉 Đã xong hôm nay!"
+          })
       widgetPrefs.putString("next_time", "")
     } else {
       val nextRem = remainingFor(following.med, logs)
@@ -743,28 +821,21 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     }
     widgetPrefs.putString("progress_pct", if (slots.isEmpty()) "0" else ((completed * 100) / slots.size).toString())
     widgetPrefs.putString("all_done", if (following == null && slots.isNotEmpty()) "1" else "0")
+    widgetPrefs.putString("is_empty", if (slots.isEmpty()) "1" else "0")
     // 1.2.33: cờ hết thuốc cho nút widget (xem onUpdate) — "1" khi lần
     // tiếp theo đã hết thuốc, "0" trong các trường hợp còn lại.
     widgetPrefs.putString("next_out_of_stock", if (following != null && remainingFor(following.med, logs) == 0) "1" else "0")
     widgetPrefs.putString("widget_date", todayStr)
-    widgetPrefs.apply()
+    widgetPrefs.commit()
     return "${next.key}|$status"
   }
 
   /**
-   * Cập nhật dữ liệu widget từ log hiện tại trên máy, KHÔNG ghi check-in mới.
-   * Dùng cho nút "Đã uống" trên thông báo (1.2.14): trước đây
-   * ReReminderReceiver chỉ ghi log rồi hủy thông báo, không cập nhật
-   * HomeWidgetPreferences, nên widget vẫn hiện "chưa uống" cho tới khi
-   * mở app và Dart chạy updateHomeWidget(). Gọi hàm này ngay sau
-   * markTaken() thì widget đổi ngay, kể cả khi không mở app.
-   * Logic liệt kê slot hôm nay và câu Pip sao chép từ checkinNextDose
-   * (cố ý không refactor hàm đó để không phá đường bấm widget đã
-   * kiểm chứng OK ở 1.2.7).
+   * Đồng bộ dữ liệu widget từ log hiện tại trên máy vào HomeWidgetPreferences,
+   * KHÔNG gọi refreshWidget (dùng trực tiếp bên trong onUpdate để tránh bỏ sót
+   * appWidgetIds khi widget vừa được thêm vào màn hình chính).
    */
-  /** Trả về true nếu đã ghi dữ liệu mới và gọi refreshWidget (để
-   * onUpdate biết mà không vẽ lại dữ liệu cũ trong cùng lượt). */
-  fun updateWidgetFromCurrentLogs(context: Context): Boolean {
+  fun syncWidgetDataFromCurrentLogs(context: Context): Boolean {
     val flutterPrefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
     val raw = ThuocVuiPrefs.read(flutterPrefs)?.second ?: return false
     val data = JSONObject(raw)
@@ -903,7 +974,13 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
           else "Hôm nay: $completed/${slots.size} lần • đúng giờ $onTime lần"
         })
     if (following == null) {
-      widgetPrefs.putString("next_text", if (langEn) { if (slots.isEmpty()) "Add a medicine so Pip can remind you!" else "🎉 All done for today!" } else { if (slots.isEmpty()) "Thêm thuốc để Pip nhắc bạn nhé!" else "🎉 Đã xong hôm nay!" })
+      widgetPrefs.putString(
+          "next_text",
+          if (langEn) {
+            if (slots.isEmpty()) "No medicines yet — tap to add" else "🎉 All done for today!"
+          } else {
+            if (slots.isEmpty()) "Chưa có thuốc — chạm để thêm thuốc" else "🎉 Đã xong hôm nay!"
+          })
       widgetPrefs.putString("next_time", "")
     } else {
       val nextRem = remainingFor(following.med, logs)
@@ -913,11 +990,18 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     }
     widgetPrefs.putString("progress_pct", if (slots.isEmpty()) "0" else ((completed * 100) / slots.size).toString())
     widgetPrefs.putString("all_done", if (following == null && slots.isNotEmpty()) "1" else "0")
+    widgetPrefs.putString("is_empty", if (slots.isEmpty()) "1" else "0")
     // 1.2.33: cờ hết thuốc cho nút widget (xem onUpdate) — "1" khi lần
     // tiếp theo đã hết thuốc, "0" trong các trường hợp còn lại.
     widgetPrefs.putString("next_out_of_stock", if (following != null && remainingFor(following.med, logs) == 0) "1" else "0")
     widgetPrefs.putString("widget_date", todayStr)
-    widgetPrefs.apply()
+    widgetPrefs.commit()
+    return true
+  }
+
+  /** Cập nhật dữ liệu widget từ log hiện tại và vẽ lại tất cả widget đang ghim. */
+  fun updateWidgetFromCurrentLogs(context: Context): Boolean {
+    if (!syncWidgetDataFromCurrentLogs(context)) return false
     refreshWidget(context)
     return true
   }

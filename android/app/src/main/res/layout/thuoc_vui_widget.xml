@@ -248,7 +248,7 @@
                 android:includeFontPadding="false"
                 android:maxLines="1"
                 android:ellipsize="end"
-                android:text="Mở app để xem lịch hôm nay"
+                android:text="Chưa có thuốc — chạm để thêm thuốc"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:textColor="#0F172A" />

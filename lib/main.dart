@@ -13,9 +13,6 @@ import 'store.dart';
 import 'strings.dart';
 import 'widget_service.dart';
 
-const _appVersion = '1.2.50';
-const _appBuild = '53';
-
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   HomeWidget.registerInteractivityCallback(widgetInteractivityCallback);
@@ -77,6 +74,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkPendingAddMedicine());
   }
 
   @override
@@ -92,6 +90,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.store.reload();
+      _checkPendingAddMedicine();
+    }
+  }
+
+  Future<void> _checkPendingAddMedicine() async {
+    if (!mounted) return;
+    final openAdd = await widget.store.consumeOpenAddMedicine();
+    if (openAdd && mounted) {
+      await _openAdd();
     }
   }
 
@@ -1658,7 +1665,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 20),
         Center(
-          child: Text(tr('Thuốc Vui • Phiên bản $_appVersion+$_appBuild', 'Thuốc Vui • Version $_appVersion+$_appBuild'),
+          child: Text(
+              tr(
+                'Thuốc Vui • Phiên bản ${store.appVersion}+${store.appBuild}',
+                'Thuốc Vui • Version ${store.appVersion}+${store.appBuild}',
+              ),
               style: TextStyle(color: muted, fontSize: 13)),
         ),
       ],
