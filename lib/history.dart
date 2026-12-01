@@ -606,8 +606,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
               '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
           if (status == 'late') {
             final lateMin = at.difference(slot.dateTime).inMinutes;
-            if (lateMin > 0) lateText = tr('Trễ ${_formatLate(lateMin)}',
-                'Late by ${_formatLate(lateMin)}');
+            if (lateMin > 0) {
+              lateText = tr('Trễ ${_formatLate(lateMin)}',
+                  'Late by ${_formatLate(lateMin)}');
+            }
           }
         }
       }

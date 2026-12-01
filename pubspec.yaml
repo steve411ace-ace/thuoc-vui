@@ -1,7 +1,7 @@
 name: thuoc_vui
 description: "Thuốc Vui - Nhắc nhở lịch uống thuốc hàng ngày, phong cách hoạt hình vui nhộn."
 publish_to: "none"
-version: 1.2.60+63
+version: 1.2.60+64
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -16,8 +16,8 @@ dependencies:
   flutter_timezone: ^4.1.0
   # 0.7.0 pinned, NOT 0.9.x: 0.9.2+1 pulls Kotlin 2.1 metadata
   # (kotlin-stdlib 2.1.20, coroutines 1.10.2, work 2.11.2) which the
-  # project's Kotlin 1.8 compiler cannot read. 0.7.0 uses Kotlin 1.9,
-  # Glance 1.0.0 and compileSdk 34, matching the Flutter 3.24 stack.
+  # previous Kotlin 1.8 compiler could not read. 0.7.0 uses Kotlin 1.9,
+  # Glance 1.0.0 and compileSdk 34 in its Android library module.
   home_widget: 0.7.0
 
 dev_dependencies:

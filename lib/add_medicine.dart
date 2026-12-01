@@ -286,7 +286,7 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
                         hintText: tr('Nhập tên thuốc…', 'Enter medicine name…'),
                         isDense: true,
                         filled: false,
-                        contentPadding: EdgeInsets.symmetric(vertical: 5),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 5),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
@@ -363,8 +363,9 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
 
   Widget _colorPicker(ColorScheme scheme) {
     final colors = Map.of(_palette);
-    if (!colors.containsKey(_color))
+    if (!colors.containsKey(_color)) {
       colors[_color] = tr('Màu hiện tại', 'Current color');
+    }
     return Wrap(
       spacing: 2,
       children: [
