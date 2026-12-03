@@ -146,9 +146,9 @@ class ThuocStore extends ChangeNotifier {
   AppSettings settings = AppSettings();
   bool loaded = false;
   String appVersion =
-      const String.fromEnvironment('APP_VERSION', defaultValue: '1.2.61');
+      const String.fromEnvironment('APP_VERSION', defaultValue: '1.2.62');
   String appBuild =
-      const String.fromEnvironment('APP_BUILD', defaultValue: '65');
+      const String.fromEnvironment('APP_BUILD', defaultValue: '66');
 
   Future<void> init() async {
     await _load();
@@ -218,6 +218,9 @@ class ThuocStore extends ChangeNotifier {
       }
       settings = AppSettings.fromJson(data['settings'] as Map<String, dynamic>?);
       Lang.current = settings.language;
+      if (_migratePurchaseMedicineNames()) {
+        await _save(refreshWidget: false);
+      }
     } catch (_) {
       medicines = [];
       purchases = [];
@@ -258,8 +261,63 @@ class ThuocStore extends ChangeNotifier {
           .map((entry) => PurchaseRecord.fromJson(entry as Map<String, dynamic>))
           .toList();
 
+  String? _medicineNameById(String medicineId) {
+    for (final medicine in medicines) {
+      if (medicine.id == medicineId) {
+        final name = medicine.name.trim();
+        if (name.isNotEmpty) return name;
+      }
+    }
+    return null;
+  }
+
+  /// Trả về tên thuốc hiển thị cho một bản ghi mua theo thứ tự ưu tiên:
+  /// 1. Snapshot đã lưu trong bản ghi.
+  /// 2. Tên thuốc hiện có trong tủ theo medicineId.
+  /// 3. Chỉ với bản ghi cũ không có snapshot và medicineId không còn trong tủ:
+  ///    tên của thuốc duy nhất còn trong tủ nếu tủ chỉ có đúng 1 thuốc.
+  /// Trả về null nếu không xác định được (màn hình sẽ hiện "Thuốc đã xóa").
+  String? resolvePurchaseMedicineName(PurchaseRecord purchase) {
+    final snapshot = purchase.medicineName?.trim();
+    if (snapshot != null && snapshot.isNotEmpty) return snapshot;
+    final current = _medicineNameById(purchase.medicineId);
+    if (current != null) return current;
+    if (medicines.length == 1) {
+      final soleName = medicines.first.name.trim();
+      if (soleName.isNotEmpty) return soleName;
+    }
+    return null;
+  }
+
+  bool _migratePurchaseMedicineNames() {
+    var changed = false;
+    for (var i = 0; i < purchases.length; i++) {
+      final purchase = purchases[i];
+      final snapshot = purchase.medicineName?.trim();
+      if (snapshot != null && snapshot.isNotEmpty) continue;
+      final resolved = resolvePurchaseMedicineName(purchase);
+      if (resolved != null) {
+        purchases[i] = purchase.copyWith(medicineName: resolved);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  PurchaseRecord _withMedicineSnapshot(PurchaseRecord purchase) {
+    final current = _medicineNameById(purchase.medicineId);
+    if (current != null) {
+      return purchase.copyWith(medicineName: current);
+    }
+    final snapshot = purchase.medicineName?.trim();
+    if (snapshot != null && snapshot.isNotEmpty) {
+      return purchase.copyWith(medicineName: snapshot);
+    }
+    return purchase;
+  }
+
   Future<void> addPurchase(PurchaseRecord purchase) async {
-    purchases.add(purchase);
+    purchases.add(_withMedicineSnapshot(purchase));
     await _save();
     notifyListeners();
   }
@@ -267,7 +325,7 @@ class ThuocStore extends ChangeNotifier {
   Future<void> updatePurchase(PurchaseRecord purchase) async {
     final index = purchases.indexWhere((entry) => entry.id == purchase.id);
     if (index == -1) return;
-    purchases[index] = purchase;
+    purchases[index] = _withMedicineSnapshot(purchase);
     await _save();
     notifyListeners();
   }

@@ -1261,8 +1261,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         builder: (ctx) => AlertDialog(
                           title: Text(tr('Xóa thuốc này?', 'Delete this medicine?')),
                           content: Text(tr(
-                              'Xóa "${med.name}" khỏi tủ thuốc? Lịch nhắc và lịch sử cũng sẽ bị xóa.',
-                              'Delete "${med.name}" from your cabinet? Its reminders and history will also be deleted.')),
+                              'Xóa "${med.name}" khỏi tủ thuốc? Lịch nhắc và lịch sử uống sẽ bị xóa; lịch sử mua thuốc vẫn được giữ lại.',
+                              'Delete "${med.name}" from your cabinet? Its reminders and dose history will be deleted; purchase history will be kept.')),
                           actions: [
                             TextButton(
                                 onPressed: () => Navigator.pop(ctx, false),

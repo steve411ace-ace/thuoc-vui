@@ -177,9 +177,6 @@ class PurchaseHistoryScreen extends StatelessWidget {
             final byDate = b.date.compareTo(a.date);
             return byDate == 0 ? b.id.compareTo(a.id) : byDate;
           });
-        final medicineNames = {
-          for (final medicine in store.medicines) medicine.id: medicine.name,
-        };
         final firstPurchase = store.firstPurchaseDate;
         final months = store.purchasesByMonth();
         final years = store.purchasesByYear();
@@ -247,7 +244,7 @@ class PurchaseHistoryScreen extends StatelessWidget {
                     leading: const HomeTileIcon(Icons.shopping_bag_outlined),
                     contentPadding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
                     title: Text(
-                      medicineNames[purchase.medicineId] ??
+                      store.resolvePurchaseMedicineName(purchase) ??
                           _deletedMedicineLabel,
                     ),
                     subtitle: Column(
@@ -309,7 +306,10 @@ Future<void> showPurchaseForm(
     for (final medicine in store.medicines) medicine.id: medicine.name,
   };
   if (purchase != null) {
-    medicines.putIfAbsent(purchase.medicineId, () => _deletedMedicineLabel);
+    medicines.putIfAbsent(
+      purchase.medicineId,
+      () => store.resolvePurchaseMedicineName(purchase) ?? _deletedMedicineLabel,
+    );
   }
   if (medicines.isEmpty) {
     await showDialog<void>(
@@ -484,12 +484,24 @@ class _PurchaseFormDialogState extends State<_PurchaseFormDialog> {
             final form = _formKey.currentState!;
             if (!form.validate()) return;
             form.save();
+            String? snapshotName;
+            for (final medicine in widget.store.medicines) {
+              if (medicine.id == _selectedMedicine) {
+                snapshotName = medicine.name;
+                break;
+              }
+            }
+            snapshotName ??=
+                purchase != null && purchase.medicineId == _selectedMedicine
+                    ? widget.store.resolvePurchaseMedicineName(purchase)
+                    : null;
             Navigator.pop(
               context,
               PurchaseRecord(
                 id: purchase?.id ??
                     DateTime.now().microsecondsSinceEpoch.toString(),
                 medicineId: _selectedMedicine,
+                medicineName: snapshotName,
                 date: _purchaseDateKey(_date),
                 boxes: _boxes,
                 pricePerBox: _price,

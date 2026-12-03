@@ -181,9 +181,9 @@ void main() {
           Brightness.light);
     }
 
-    await tester.scrollUntilVisible(find.textContaining('1.2.61+65'), 400);
-    await tester.ensureVisible(find.textContaining('1.2.61+65'));
-    expect(find.textContaining('1.2.61+65'), findsOneWidget);
+    await tester.scrollUntilVisible(find.textContaining('1.2.62+66'), 400);
+    await tester.ensureVisible(find.textContaining('1.2.62+66'));
+    expect(find.textContaining('1.2.62+66'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

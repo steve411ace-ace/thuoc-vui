@@ -307,6 +307,7 @@ const List<BadgeInfo> allBadges = [
 class PurchaseRecord {
   final String id;
   final String medicineId;
+  final String? medicineName;
   final String date;
   final int boxes;
   final int pricePerBox;
@@ -315,6 +316,7 @@ class PurchaseRecord {
   const PurchaseRecord({
     required this.id,
     required this.medicineId,
+    this.medicineName,
     required this.date,
     required this.boxes,
     required this.pricePerBox,
@@ -323,23 +325,49 @@ class PurchaseRecord {
 
   int get total => boxes * pricePerBox;
 
+  PurchaseRecord copyWith({
+    String? id,
+    String? medicineId,
+    String? medicineName,
+    String? date,
+    int? boxes,
+    int? pricePerBox,
+    int? pillsPerBox,
+  }) =>
+      PurchaseRecord(
+        id: id ?? this.id,
+        medicineId: medicineId ?? this.medicineId,
+        medicineName: medicineName ?? this.medicineName,
+        date: date ?? this.date,
+        boxes: boxes ?? this.boxes,
+        pricePerBox: pricePerBox ?? this.pricePerBox,
+        pillsPerBox: pillsPerBox ?? this.pillsPerBox,
+      );
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'medicineId': medicineId,
+        if (medicineName != null) 'medicineName': medicineName,
         'date': date,
         'boxes': boxes,
         'pricePerBox': pricePerBox,
         'pillsPerBox': pillsPerBox,
       };
 
-  factory PurchaseRecord.fromJson(Map<String, dynamic> json) => PurchaseRecord(
-        id: json['id'] as String,
-        medicineId: json['medicineId'] as String,
-        date: json['date'] as String,
-        boxes: json['boxes'] as int,
-        pricePerBox: json['pricePerBox'] as int? ?? 0,
-        pillsPerBox: json['pillsPerBox'] as int? ?? 10,
-      );
+  factory PurchaseRecord.fromJson(Map<String, dynamic> json) {
+    final rawName = json['medicineName'] as String?;
+    final trimmedName = rawName?.trim();
+    return PurchaseRecord(
+      id: json['id'] as String,
+      medicineId: json['medicineId'] as String,
+      medicineName:
+          trimmedName == null || trimmedName.isEmpty ? null : trimmedName,
+      date: json['date'] as String,
+      boxes: json['boxes'] as int,
+      pricePerBox: json['pricePerBox'] as int? ?? 0,
+      pillsPerBox: json['pillsPerBox'] as int? ?? 10,
+    );
+  }
 }
 
 /// Thống kê tuân thủ theo ngày (cho biểu đồ cột 7 ngày).

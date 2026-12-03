@@ -1,5 +1,11 @@
 # Nhật ký thay đổi
 
+## 1.2.62+66
+
+- Lưu snapshot tên thuốc (`medicineName`) trong từng bản ghi mua thuốc để màn Mua thuốc vẫn hiển thị đúng tên thuốc ngay cả khi thuốc bị xóa khỏi tủ.
+- Tự động phục hồi và lưu lại tên thuốc cho các bản ghi mua cũ bị mất liên kết khi tủ thuốc chỉ còn đúng 1 thuốc (không đoán mò nếu tủ có từ 2 thuốc trở lên).
+- Cập nhật câu xác nhận xóa thuốc cho đúng thực tế: lịch nhắc và lịch sử uống sẽ bị xóa, còn lịch sử mua thuốc vẫn được giữ lại.
+
 ## 1.2.61+65
 
 - Sửa lỗi widget không đọc được dữ liệu trên bản cài mới / targetSdk 36 (bỏ `HomeWidgetLaunchIntent.getActivity` gây crash `IllegalArgumentException` trên Android 15/16, đồng bộ trực tiếp trong `onUpdate`).
