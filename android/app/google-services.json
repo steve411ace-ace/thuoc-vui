@@ -1,0 +1,162 @@
+{
+  "project_info": {
+    "project_number": "443475386602",
+    "project_id": "thuocvui",
+    "storage_bucket": "thuocvui.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:ab9c2625484b8c15293793",
+        "android_client_info": {
+          "package_name": "com.decktap.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:a6f78e07af4e95ad293793",
+        "android_client_info": {
+          "package_name": "com.petcare.sothucung"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:2f247a4bfe8309d5293793",
+        "android_client_info": {
+          "package_name": "com.pocketstock.khogon"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:87b422e998cb9521293793",
+        "android_client_info": {
+          "package_name": "com.rentmeter.sotro"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:6718d3e0dd70351e293793",
+        "android_client_info": {
+          "package_name": "com.snapinspect.bienban"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:24a4cd7b7e54d67a293793",
+        "android_client_info": {
+          "package_name": "com.thuocvui.thuoc_vui"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:51276f708ef1ddcf293793",
+        "android_client_info": {
+          "package_name": "vn.aceremote.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443475386602:android:627225093bf878fd293793",
+        "android_client_info": {
+          "package_name": "vn.sogiaytovn.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDOBxNgFLODdeUmeTvZH2Z4qWGuFOUjR5c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

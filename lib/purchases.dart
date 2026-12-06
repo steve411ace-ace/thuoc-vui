@@ -274,11 +274,15 @@ class PurchaseHistoryScreen extends StatelessWidget {
   }
 }
 
-int _suggestedPriceFor(List<PurchaseRecord> purchases, String medicineId) {
+int _latestPositivePrice(
+  List<PurchaseRecord> purchases, {
+  String? medicineId,
+}) {
   PurchaseRecord? latest;
   DateTime? latestDate;
   for (final record in purchases) {
-    if (record.medicineId != medicineId) continue;
+    if (record.pricePerBox <= 0) continue;
+    if (medicineId != null && record.medicineId != medicineId) continue;
     final parsedDate = DateTime.tryParse(record.date);
     if (latest == null) {
       latest = record;
@@ -294,6 +298,16 @@ int _suggestedPriceFor(List<PurchaseRecord> purchases, String medicineId) {
     }
   }
   return latest?.pricePerBox ?? 0;
+}
+
+int _suggestedPriceFor(
+  List<PurchaseRecord> purchases,
+  String medicineId, {
+  bool fallbackToAny = true,
+}) {
+  final exact = _latestPositivePrice(purchases, medicineId: medicineId);
+  if (exact > 0 || !fallbackToAny) return exact;
+  return _latestPositivePrice(purchases);
 }
 
 Future<void> showPurchaseForm(
@@ -443,10 +457,15 @@ class _PurchaseFormDialogState extends State<_PurchaseFormDialog> {
                 setState(() {
                   _selectedMedicine = value;
                   if (purchase == null && !_priceEdited) {
-                    final suggested =
-                        _suggestedPriceFor(widget.store.purchases, value);
-                    _price = suggested;
-                    _priceController.text = formatThousands(suggested);
+                    final suggested = _suggestedPriceFor(
+                      widget.store.purchases,
+                      value,
+                      fallbackToAny: false,
+                    );
+                    if (suggested > 0) {
+                      _price = suggested;
+                      _priceController.text = formatThousands(suggested);
+                    }
                   }
                 });
               },

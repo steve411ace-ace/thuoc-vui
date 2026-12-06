@@ -34,6 +34,9 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     const val ACTION_CHECKIN = "com.thuocvui.thuoc_vui.ACTION_CHECKIN"
     const val ACTION_OPEN_ADD_MEDICINE = "com.thuocvui.thuoc_vui.ACTION_OPEN_ADD_MEDICINE"
     const val EXTRA_OPEN_ADD_MEDICINE = "open_add_medicine"
+    const val ACTION_OPEN_REFILL = "com.thuocvui.thuoc_vui.ACTION_OPEN_REFILL"
+    const val EXTRA_OPEN_REFILL = "open_refill"
+    const val EXTRA_REFILL_MED_ID = "refill_med_id"
 
     private const val PILL_TEAL = 0xFF0D9488.toInt()
     private const val PILL_TEAL_DARK = 0xFF0F766E.toInt()
@@ -146,7 +149,26 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
                 (widgetData.getString("next_text", null) == null &&
                     widgetData.getString("widget_date", null) == null)
             )
-        val openIntent = buildLaunchAppIntent(context, openAddMedicine = isEmptyState)
+        val isNextOutOfStock = !allDone && !isEmptyState &&
+            widgetData.getString("next_out_of_stock", null) == "1"
+        val outOfStockMedId = widgetData.getString("out_of_stock_med_id", null) ?: ""
+        val doneDetailRaw = widgetData.getString("done_detail", null) ?: ""
+        val doneOutMedIdsRaw = widgetData.getString("done_out_med_ids", null) ?: ""
+        val hasDoneOutOfStock = allDone &&
+            (outOfStockMedId.isNotEmpty() || doneDetailRaw.contains("🛒"))
+        val hasAnyOutOfStock = isNextOutOfStock ||
+            outOfStockMedId.isNotEmpty() ||
+            hasDoneOutOfStock
+        val normalOpenIntent = buildLaunchAppIntent(context)
+        val openIntent = when {
+          isEmptyState -> buildLaunchAppIntent(context, openAddMedicine = true)
+          isNextOutOfStock || hasDoneOutOfStock -> buildLaunchAppIntent(
+              context,
+              openRefill = true,
+              refillMedId = outOfStockMedId,
+          )
+          else -> normalOpenIntent
+        }
         setOnClickPendingIntent(R.id.widget_container, openIntent)
 
         // Hero Bento Gradient Card (gộp tên app + đồng hồ TextClock ở dòng đầu)
@@ -185,6 +207,19 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
         setInt(R.id.widget_pip, "setMaxLines", if (isTall) 5 else 4)
         val rawPip = if (hasMoodPrefix) pipMessage.substringAfter(' ') else pipMessage
         setTextViewText(R.id.widget_pip, rawPip.replace(" 🛒 ", "\n🛒 "))
+        setOnClickPendingIntent(
+            R.id.widget_pip,
+            if (hasAnyOutOfStock) {
+              buildLaunchAppIntent(
+                  context,
+                  openRefill = true,
+                  refillMedId = outOfStockMedId,
+                  requestCodeOffset = 10,
+              )
+            } else {
+              openIntent
+            },
+        )
 
         if (allDone) {
           setViewVisibility(R.id.widget_next_card, View.GONE)
@@ -201,8 +236,12 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
           )
           setTextColor(R.id.widget_done, mainText)
           bindDoneItems(
+              context,
               this,
-              widgetData.getString("done_detail", null) ?: "",
+              doneDetailRaw,
+              doneOutMedIdsRaw,
+              outOfStockMedId,
+              openIntent,
               isDark,
               mainText,
               mutedText,
@@ -246,9 +285,19 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
           setViewVisibility(R.id.widget_done_card, View.GONE)
           setViewVisibility(R.id.widget_next_card, View.VISIBLE)
           setViewVisibility(R.id.widget_checkin_row, View.VISIBLE)
-          setOnClickPendingIntent(R.id.widget_next_card, openIntent)
 
-          val isOutOfStock = widgetData.getString("next_out_of_stock", null) == "1"
+          val isOutOfStock = isNextOutOfStock
+          val nextCardIntent = if (isOutOfStock) {
+            buildLaunchAppIntent(
+                context,
+                openRefill = true,
+                refillMedId = outOfStockMedId,
+                requestCodeOffset = 30,
+            )
+          } else {
+            normalOpenIntent
+          }
+          setOnClickPendingIntent(R.id.widget_next_card, nextCardIntent)
           setInt(
               R.id.widget_next_card,
               "setBackgroundResource",
@@ -309,31 +358,35 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
           )
           setTextColor(R.id.widget_checkin_label, onAccent)
 
-          // 1.2.33: hết thuốc thì khóa + làm mờ nút check-in (alpha 0.4),
+          // 1.2.33 / 1.2.64: hết thuốc thì khóa + làm mờ nút check-in (alpha 0.4),
           // mở lại khi mua hộp mới (luôn set cả 2 chiều vì RemoteViews giữ
-          // trạng thái cũ). Vẫn gắn PendingIntent để khi người dùng bấm vào
-          // nút đã khóa, checkinNextDose() chặn ghi log và hiện Toast
-          // "Hết thuốc rồi, mua hộp mới nhé!".
+          // trạng thái cũ). Khi hết thuốc, chạm nút khóa hoặc thẻ thuốc sẽ mở
+          // thẳng app vào luồng mua hộp mới (_handleRefill); khi còn thuốc thì
+          // gửi broadcast về WidgetCheckinReceiver để ghi check-in trực tiếp.
           val checkinAlpha = if (isOutOfStock) 0.4f else 1.0f
           setFloat(R.id.widget_checkin, "setAlpha", checkinAlpha)
           setFloat(R.id.widget_checkin_background, "setAlpha", checkinAlpha)
           setFloat(R.id.widget_checkin_border, "setAlpha", checkinAlpha)
 
-          // Bấm trực tiếp trên widget: gửi broadcast về receiver riêng
-          // WidgetCheckinReceiver, receiver tự ghi check-in bằng Kotlin
-          // (không qua Dart background engine / JobIntentService của plugin,
-          // vốn hay bị Samsung và Android 12+ trì hoãn hoặc chặn).
-          // Dùng FLAG_CANCEL_CURRENT thay vì UPDATE_CURRENT: sau lần bấm
-          // đầu, PendingIntent cũ có thể bị launcher giữ lại làm lần bấm
-          // sau không tới nữa, hủy và tạo mới mỗi lần cập nhật widget sẽ
-          // tránh tình trạng "bấm được 1 lần rồi chết".
-          val checkinIntent = Intent(context, WidgetCheckinReceiver::class.java).apply {
-            action = WidgetCheckinReceiver.ACTION_CHECKIN
+          if (isOutOfStock) {
+            setOnClickPendingIntent(
+                R.id.widget_checkin,
+                buildLaunchAppIntent(
+                    context,
+                    openRefill = true,
+                    refillMedId = outOfStockMedId,
+                    requestCodeOffset = 31,
+                ),
+            )
+          } else {
+            val checkinIntent = Intent(context, WidgetCheckinReceiver::class.java).apply {
+              action = WidgetCheckinReceiver.ACTION_CHECKIN
+            }
+            val flags = PendingIntent.FLAG_CANCEL_CURRENT or
+                if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+            val pending = PendingIntent.getBroadcast(context, widgetId, checkinIntent, flags)
+            setOnClickPendingIntent(R.id.widget_checkin, pending)
           }
-          val flags = PendingIntent.FLAG_CANCEL_CURRENT or
-              if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
-          val pending = PendingIntent.getBroadcast(context, widgetId, checkinIntent, flags)
-          setOnClickPendingIntent(R.id.widget_checkin, pending)
         }
       }
       appWidgetManager.updateAppWidget(widgetId, views)
@@ -351,28 +404,59 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     onUpdate(context, appWidgetManager, intArrayOf(appWidgetId), prefs)
   }
 
-  private fun buildLaunchAppIntent(context: Context, openAddMedicine: Boolean = false): PendingIntent {
-    val intent = Intent(context, MainActivity::class.java).apply {
-      action = if (openAddMedicine) ACTION_OPEN_ADD_MEDICINE else Intent.ACTION_MAIN
-      if (!openAddMedicine) {
-        addCategory(Intent.CATEGORY_LAUNCHER)
-      }
+  private fun createRefillActivityIntent(context: Context, refillMedId: String = ""): Intent {
+    return Intent(context, MainActivity::class.java).apply {
+      action = ACTION_OPEN_REFILL
       flags = Intent.FLAG_ACTIVITY_NEW_TASK or
           Intent.FLAG_ACTIVITY_CLEAR_TOP or
           Intent.FLAG_ACTIVITY_SINGLE_TOP
-      if (openAddMedicine) {
-        putExtra(EXTRA_OPEN_ADD_MEDICINE, true)
+      putExtra(EXTRA_OPEN_REFILL, true)
+      if (refillMedId.isNotEmpty()) {
+        putExtra(EXTRA_REFILL_MED_ID, refillMedId)
+      }
+    }
+  }
+
+  private fun buildLaunchAppIntent(
+      context: Context,
+      openAddMedicine: Boolean = false,
+      openRefill: Boolean = false,
+      refillMedId: String = "",
+      requestCodeOffset: Int = 0,
+  ): PendingIntent {
+    val intent = if (openRefill) {
+      createRefillActivityIntent(context, refillMedId)
+    } else {
+      Intent(context, MainActivity::class.java).apply {
+        action = if (openAddMedicine) ACTION_OPEN_ADD_MEDICINE else Intent.ACTION_MAIN
+        if (!openAddMedicine) {
+          addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP
+        if (openAddMedicine) {
+          putExtra(EXTRA_OPEN_ADD_MEDICINE, true)
+        }
       }
     }
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
         if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
-    val requestCode = if (openAddMedicine) 1001 else 1000
+    val requestCode = when {
+      openRefill -> 1100 + requestCodeOffset + ((refillMedId.hashCode() and 0x7FFF) % 1000)
+      openAddMedicine -> 1001
+      else -> 1000
+    }
     return PendingIntent.getActivity(context, requestCode, intent, flags)
   }
 
   private fun bindDoneItems(
+      context: Context,
       views: RemoteViews,
       doneDetail: String,
+      doneOutMedIdsRaw: String,
+      fallbackOutMedId: String,
+      defaultIntent: PendingIntent,
       isDark: Boolean,
       mainText: Int,
       mutedText: Int,
@@ -411,6 +495,7 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     }
 
     val itemBg = if (isDark) R.drawable.done_item_dark else R.drawable.done_item_light
+    val doneOutMedIds = doneOutMedIdsRaw.split("|")
     val itemSpecs = arrayOf(
         Triple(R.id.widget_done_item_1, R.id.widget_done_1_line1, R.id.widget_done_1_line2),
         Triple(R.id.widget_done_item_2, R.id.widget_done_2_line1, R.id.widget_done_2_line2),
@@ -430,6 +515,20 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
           views.setTextColor(line2Id, mutedText)
         } else {
           views.setViewVisibility(line2Id, View.GONE)
+        }
+        val slotOutMedId = doneOutMedIds.getOrNull(i)?.trim() ?: ""
+        if (slotOutMedId.isNotEmpty() || line2.contains("🛒")) {
+          views.setOnClickPendingIntent(
+              boxId,
+              buildLaunchAppIntent(
+                  context,
+                  openRefill = true,
+                  refillMedId = slotOutMedId.ifEmpty { fallbackOutMedId },
+                  requestCodeOffset = 20 + i,
+              ),
+          )
+        } else {
+          views.setOnClickPendingIntent(boxId, defaultIntent)
         }
       } else {
         views.setViewVisibility(boxId, View.GONE)
@@ -626,6 +725,52 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     return if (rem < 0) 0 else rem
   }
 
+  private fun outOfStockTapSuffix(langEn: Boolean): String = WidgetLang.tr(
+      " • 🛒 Hết thuốc — chạm để mua hộp mới",
+      " • 🛒 Out of stock — tap to buy a new box",
+      langEn,
+  )
+
+  private fun formatDoneRemSuffix(med: JSONObject, logs: JSONObject, langEn: Boolean): String {
+    val rem = remainingFor(med, logs) ?: return ""
+    if (rem <= 0) return outOfStockTapSuffix(langEn)
+    val perDose = med.optInt("pillsPerDose", 1).let { if (it > 0) it else 1 }
+    val perDay = (med.optJSONArray("times")?.length() ?: 0) * perDose
+    val days = if (perDay > 0) rem / perDay else 0
+    val daysStr = if (days > 0) {
+      if (langEn) " (enough for ${WidgetLang.days(days)})" else " (đủ $days ngày)"
+    } else {
+      ""
+    }
+    return if (langEn) " • ${WidgetLang.pills(rem)} left$daysStr" else " • Còn $rem viên$daysStr"
+  }
+
+  private fun formatNextRemSuffix(nextRem: Int?, langEn: Boolean): String = when {
+    nextRem == null -> ""
+    nextRem <= 0 -> outOfStockTapSuffix(langEn)
+    langEn -> " • ${WidgetLang.pills(nextRem)} left"
+    else -> " • Còn $nextRem viên"
+  }
+
+  private fun resolveOutOfStockMedId(
+      followingMed: JSONObject?,
+      completedMeds: List<JSONObject>,
+      medicines: JSONArray,
+      logs: JSONObject,
+  ): String {
+    if (followingMed != null && remainingFor(followingMed, logs) == 0) {
+      return followingMed.optString("id")
+    }
+    for (med in completedMeds) {
+      if (remainingFor(med, logs) == 0) return med.optString("id")
+    }
+    for (i in 0 until medicines.length()) {
+      val med = medicines.optJSONObject(i) ?: continue
+      if (remainingFor(med, logs) == 0) return med.optString("id")
+    }
+    return ""
+  }
+
   fun checkinNextDose(context: Context): String? {
     val flutterPrefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
     // Dùng ThuocVuiPrefs để luôn đọc/ghi đúng key "flutter.thuoc_vui_v1"
@@ -699,11 +844,25 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
       if (st != "taken" && st != "late") { next = s; break }
     }
     if (next == null) return null
-    // 1.2.33: hết thuốc (còn 0 viên) thì không ghi lần uống nữa — chặn
-    // tận gốc cho mọi đường bấm nút widget, kể cả khi giao diện chưa
-    // kịp làm mờ nút.
+    // 1.2.33 / 1.2.64: hết thuốc (còn 0 viên) thì không ghi lần uống nữa — mở
+    // thẳng app tới luồng mua hộp mới; chỉ hiện Toast làm fallback nếu không
+    // mở được Activity.
     if (remainingFor(next.med, logs) == 0) {
-      Toast.makeText(context, WidgetLang.tr("Hết thuốc rồi, mua hộp mới nhé!", "Out of stock — time to buy a new box!", WidgetLang.isEn(flutterPrefs)), Toast.LENGTH_SHORT).show()
+      val medId = next.med.optString("id")
+      try { syncWidgetDataFromCurrentLogs(context) } catch (_: Exception) {}
+      try {
+        context.startActivity(createRefillActivityIntent(context, medId))
+      } catch (_: Exception) {
+        Toast.makeText(
+            context,
+            WidgetLang.tr(
+                "Hết thuốc rồi, mua hộp mới nhé!",
+                "Out of stock — time to buy a new box!",
+                WidgetLang.isEn(flutterPrefs),
+            ),
+            Toast.LENGTH_SHORT,
+        ).show()
+      }
       return null
     }
 
@@ -753,6 +912,7 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     // updateHomeWidget(): mỗi lần đã uống một khối 2 dòng, tối đa 3.
     val completedSlots = slots.filter { val st = logs.optJSONObject(it.key)?.optString("status"); st == "taken" || st == "late" }
     val doneLines = mutableListOf<String>()
+    val doneOutMedIds = mutableListOf<String>()
     for (s in completedSlots.take(3)) {
       val logObj = logs.optJSONObject(s.key) ?: continue
       val st = logObj.optString("status")
@@ -760,40 +920,13 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
       val atStr = if (atRaw.length >= 16) atRaw.substring(11, 16) else ""
       val takenStr = if (langEn) { if (st == "late") "Taken late at $atStr" else "Taken on time at $atStr" } else { if (st == "late") "Đã uống trễ lúc $atStr" else "Đã uống đúng giờ lúc $atStr" }
       val med = s.med
-      var remStr = ""
-      val total = med.optInt("totalPills", 0)
-      if (total > 0) {
-        val perDose = med.optInt("pillsPerDose", 1).let { if (it > 0) it else 1 }
-        val startPill = med.optInt("startPill", 1).let { if (it > 0) it else 1 }
-        val stockFrom = med.optString("stockFrom", "").let { if (it.isNotEmpty()) it else med.optString("startDate", "") }
-        val stockFromAt = med.optString("stockFromAt", "")
-        var takenCount = 0
-        val keys = logs.keys()
-        while (keys.hasNext()) {
-          val k = keys.next()
-          if (!k.startsWith("${med.optString("id")}|")) continue
-          val parts = k.split("|")
-          if (parts.size != 3) continue
-          val logObj2 = logs.optJSONObject(k)
-          if (stockFromAt.isNotEmpty()) {
-            // 1.2.30: chỉ tính lần uống từ sau thời điểm mua hộp mới.
-            if (atSecond(logObj2?.optString("at", "") ?: "") < atSecond(stockFromAt)) continue
-          } else {
-            if (parts[1] < stockFrom) continue
-          }
-          val ls = logObj2?.optString("status")
-          if (ls == "taken" || ls == "late") takenCount++
-        }
-        var rem = total - (startPill - 1) - takenCount * perDose
-        if (rem < 0) rem = 0
-        val perDay = (med.optJSONArray("times")?.length() ?: 0) * perDose
-        val daysStr = if (perDay > 0) { if (langEn) " (enough for ${WidgetLang.days(rem / perDay)})" else " (đủ ${rem / perDay} ngày)" } else ""
-        remStr = if (langEn) " • ${WidgetLang.pills(rem)} left$daysStr" else " • Còn $rem viên$daysStr"
-      }
+      val remStr = formatDoneRemSuffix(med, logs, langEn)
+      doneOutMedIds.add(if (remainingFor(med, logs) == 0) med.optString("id") else "")
       doneLines.add("${formEmoji(med.optString("form"))} ${med.optString("name")} — ${med.optString("dose")} • ${WidgetLang.tr("Lúc", "At", langEn)} ${s.time} • ${mealLabel(med.optString("mealNote"), langEn)}\n$takenStr$remStr")
     }
     if (completedSlots.size > 3) doneLines.add(if (langEn) "… and ${completedSlots.size - 3} more" else "… và ${completedSlots.size - 3} lần nữa")
     widgetPrefs.putString("done_detail", doneLines.joinToString("\n"))
+    widgetPrefs.putString("done_out_med_ids", doneOutMedIds.joinToString("|"))
     widgetPrefs.putString("pip_message", pipMessage)
     widgetPrefs.putString(
         "progress",
@@ -815,7 +948,7 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
       widgetPrefs.putString("next_time", "")
     } else {
       val nextRem = remainingFor(following.med, logs)
-      val nextRemStr = if (nextRem != null) { if (langEn) " • ${WidgetLang.pills(nextRem)} left" else " • Còn $nextRem viên" } else ""
+      val nextRemStr = formatNextRemSuffix(nextRem, langEn)
       widgetPrefs.putString("next_text", "${formEmoji(following.med.optString("form"))} ${following.med.optString("name")} — ${following.med.optString("dose")}")
       widgetPrefs.putString("next_time", "${WidgetLang.tr("Lúc", "At", langEn)} ${following.time} • ${mealLabel(following.med.optString("mealNote"), langEn)}$nextRemStr")
     }
@@ -825,6 +958,10 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     // 1.2.33: cờ hết thuốc cho nút widget (xem onUpdate) — "1" khi lần
     // tiếp theo đã hết thuốc, "0" trong các trường hợp còn lại.
     widgetPrefs.putString("next_out_of_stock", if (following != null && remainingFor(following.med, logs) == 0) "1" else "0")
+    widgetPrefs.putString(
+        "out_of_stock_med_id",
+        resolveOutOfStockMedId(following?.med, completedSlots.map { it.med }, medicines, logs),
+    )
     widgetPrefs.putString("widget_date", todayStr)
     widgetPrefs.commit()
     return "${next.key}|$status"
@@ -922,6 +1059,7 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     // updateHomeWidget(): mỗi lần đã uống một khối 2 dòng, tối đa 3.
     val completedSlots = slots.filter { val st = logs.optJSONObject(it.key)?.optString("status"); st == "taken" || st == "late" }
     val doneLines = mutableListOf<String>()
+    val doneOutMedIds = mutableListOf<String>()
     for (s in completedSlots.take(3)) {
       val logObj = logs.optJSONObject(s.key) ?: continue
       val st = logObj.optString("status")
@@ -929,40 +1067,13 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
       val atStr = if (atRaw.length >= 16) atRaw.substring(11, 16) else ""
       val takenStr = if (langEn) { if (st == "late") "Taken late at $atStr" else "Taken on time at $atStr" } else { if (st == "late") "Đã uống trễ lúc $atStr" else "Đã uống đúng giờ lúc $atStr" }
       val med = s.med
-      var remStr = ""
-      val total = med.optInt("totalPills", 0)
-      if (total > 0) {
-        val perDose = med.optInt("pillsPerDose", 1).let { if (it > 0) it else 1 }
-        val startPill = med.optInt("startPill", 1).let { if (it > 0) it else 1 }
-        val stockFrom = med.optString("stockFrom", "").let { if (it.isNotEmpty()) it else med.optString("startDate", "") }
-        val stockFromAt = med.optString("stockFromAt", "")
-        var takenCount = 0
-        val keys = logs.keys()
-        while (keys.hasNext()) {
-          val k = keys.next()
-          if (!k.startsWith("${med.optString("id")}|")) continue
-          val parts = k.split("|")
-          if (parts.size != 3) continue
-          val logObj2 = logs.optJSONObject(k)
-          if (stockFromAt.isNotEmpty()) {
-            // 1.2.30: chỉ tính lần uống từ sau thời điểm mua hộp mới.
-            if (atSecond(logObj2?.optString("at", "") ?: "") < atSecond(stockFromAt)) continue
-          } else {
-            if (parts[1] < stockFrom) continue
-          }
-          val ls = logObj2?.optString("status")
-          if (ls == "taken" || ls == "late") takenCount++
-        }
-        var rem = total - (startPill - 1) - takenCount * perDose
-        if (rem < 0) rem = 0
-        val perDay = (med.optJSONArray("times")?.length() ?: 0) * perDose
-        val daysStr = if (perDay > 0) { if (langEn) " (enough for ${WidgetLang.days(rem / perDay)})" else " (đủ ${rem / perDay} ngày)" } else ""
-        remStr = if (langEn) " • ${WidgetLang.pills(rem)} left$daysStr" else " • Còn $rem viên$daysStr"
-      }
+      val remStr = formatDoneRemSuffix(med, logs, langEn)
+      doneOutMedIds.add(if (remainingFor(med, logs) == 0) med.optString("id") else "")
       doneLines.add("${formEmoji(med.optString("form"))} ${med.optString("name")} — ${med.optString("dose")} • ${WidgetLang.tr("Lúc", "At", langEn)} ${s.time} • ${mealLabel(med.optString("mealNote"), langEn)}\n$takenStr$remStr")
     }
     if (completedSlots.size > 3) doneLines.add(if (langEn) "… and ${completedSlots.size - 3} more" else "… và ${completedSlots.size - 3} lần nữa")
     widgetPrefs.putString("done_detail", doneLines.joinToString("\n"))
+    widgetPrefs.putString("done_out_med_ids", doneOutMedIds.joinToString("|"))
     widgetPrefs.putString("pip_message", pipMessage)
     widgetPrefs.putString(
         "progress",
@@ -984,7 +1095,7 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
       widgetPrefs.putString("next_time", "")
     } else {
       val nextRem = remainingFor(following.med, logs)
-      val nextRemStr = if (nextRem != null) { if (langEn) " • ${WidgetLang.pills(nextRem)} left" else " • Còn $nextRem viên" } else ""
+      val nextRemStr = formatNextRemSuffix(nextRem, langEn)
       widgetPrefs.putString("next_text", "${formEmoji(following.med.optString("form"))} ${following.med.optString("name")} — ${following.med.optString("dose")}")
       widgetPrefs.putString("next_time", "${WidgetLang.tr("Lúc", "At", langEn)} ${following.time} • ${mealLabel(following.med.optString("mealNote"), langEn)}$nextRemStr")
     }
@@ -994,6 +1105,10 @@ class ThuocVuiWidgetProvider : HomeWidgetProvider() {
     // 1.2.33: cờ hết thuốc cho nút widget (xem onUpdate) — "1" khi lần
     // tiếp theo đã hết thuốc, "0" trong các trường hợp còn lại.
     widgetPrefs.putString("next_out_of_stock", if (following != null && remainingFor(following.med, logs) == 0) "1" else "0")
+    widgetPrefs.putString(
+        "out_of_stock_med_id",
+        resolveOutOfStockMedId(following?.med, completedSlots.map { it.med }, medicines, logs),
+    )
     widgetPrefs.putString("widget_date", todayStr)
     widgetPrefs.commit()
     return true

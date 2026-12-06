@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,8 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'home_style.dart';
 import 'models.dart';
+import 'services/pro_code_service.dart';
+import 'services/revenuecat_service.dart';
 import 'strings.dart';
 
 const String _storageKey = 'thuoc_vui_v1';
@@ -137,7 +140,16 @@ class AppSettings {
 }
 
 class ThuocStore extends ChangeNotifier {
-  final FlutterLocalNotificationsPlugin notifications = FlutterLocalNotificationsPlugin();
+  static const int freeMedicineLimit = 1;
+  static const String proCodeUnlockedPrefKey = 'thuoc_vui_pro_code_unlocked';
+  static const String proCodeUnlockedAtPrefKey =
+      'thuoc_vui_pro_code_unlocked_at';
+  static const String revenueCatProCachedPrefKey = 'thuoc_vui_rc_pro_cached';
+
+  final FlutterLocalNotificationsPlugin notifications =
+      FlutterLocalNotificationsPlugin();
+  final RevenueCatService billing;
+  final ProCodeService proCodeService;
   bool notificationsReady = false;
 
   List<Medicine> medicines = [];
@@ -146,14 +158,122 @@ class ThuocStore extends ChangeNotifier {
   AppSettings settings = AppSettings();
   bool loaded = false;
   String appVersion =
-      const String.fromEnvironment('APP_VERSION', defaultValue: '1.2.62');
+      const String.fromEnvironment('APP_VERSION', defaultValue: '1.2.64');
   String appBuild =
-      const String.fromEnvironment('APP_BUILD', defaultValue: '66');
+      const String.fromEnvironment('APP_BUILD', defaultValue: '69');
+
+  PaywallPlanId selectedPlan = PaywallPlanId.yearly;
+  bool _proCodeUnlocked = false;
+  DateTime? _proCodeUnlockedAt;
+  bool _revenueCatProCached = false;
+  bool _isRedeemingProCode = false;
+
+  ThuocStore({
+    RevenueCatService? billingService,
+    ProCodeService? proCodeService,
+  })  : billing = billingService ?? RevenueCatService(),
+        proCodeService = proCodeService ?? ProCodeService() {
+    billing.addListener(_onBillingChanged);
+  }
+
+  void _onBillingChanged() {
+    if (billing.customerInfo != null && _revenueCatProCached != billing.isPro) {
+      _revenueCatProCached = billing.isPro;
+      unawaited(_persistRevenueCatProCache(_revenueCatProCached));
+    }
+    notifyListeners();
+  }
+
+  Future<void> _persistRevenueCatProCache(bool active) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(revenueCatProCachedPrefKey, active);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    billing.removeListener(_onBillingChanged);
+    super.dispose();
+  }
+
+  /// Trạng thái Pro: kích hoạt qua RevenueCat HOẶC đã mở vĩnh viễn bằng mã Pro.
+  bool get isRevenueCatPro =>
+      billing.customerInfo != null ? billing.isPro : _revenueCatProCached;
+  bool get isProUnlockedByCode => _proCodeUnlocked;
+  DateTime? get proCodeUnlockedAt => _proCodeUnlockedAt;
+  bool get isPro => isRevenueCatPro || _proCodeUnlocked;
+  bool get canAddMedicine => isPro || medicines.length < freeMedicineLimit;
+
+  bool get isRedeemingProCode => _isRedeemingProCode;
+  BillingConnectionStatus get billingStatus => billing.status;
+  String? get billingLastError => billing.lastError;
+  bool get isBillingBusy => billing.isBusy;
+
+  void selectPaywallPlan(PaywallPlanId plan) {
+    if (selectedPlan == plan) return;
+    selectedPlan = plan;
+    notifyListeners();
+  }
+
+  Future<BillingActionResult> purchaseSelectedPlan() =>
+      billing.purchasePackage(selectedPlan);
+
+  Future<BillingActionResult> restorePurchases() => billing.restorePurchases();
+
+  Future<void> retryBillingConnection() => billing.init();
+
+  /// Kiểm tra lại entitlement RevenueCat mỗi khi mở/quay lại app.
+  Future<void> refreshProEntitlement() async {
+    if (!billing.hasValidApiKey) return;
+    if (billing.isConfigured &&
+        billing.status == BillingConnectionStatus.connected) {
+      try {
+        await billing.refreshCustomerInfo();
+      } catch (_) {}
+      return;
+    }
+    if (!billing.isBusy) {
+      await billing.init();
+    }
+  }
+
+  /// Mở khóa Thuốc Vui Pro vĩnh viễn bằng mã Pro trên Firestore (`thuocvui_pro_codes`).
+  /// Lưu bền trạng thái Pro vào SharedPreferences ngay khi transaction thành công.
+  Future<ProCodeRedeemResult> redeemProCode(
+    String rawCode, {
+    ProCodeService? serviceOverride,
+  }) async {
+    final service = serviceOverride ?? proCodeService;
+    _isRedeemingProCode = true;
+    notifyListeners();
+    try {
+      final result = await service.redeemCode(rawCode);
+      if (result.success) {
+        final unlockedAt = result.unlockedAt ?? DateTime.now();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(proCodeUnlockedPrefKey, true);
+        await prefs.setString(
+          proCodeUnlockedAtPrefKey,
+          unlockedAt.toIso8601String(),
+        );
+        _proCodeUnlocked = true;
+        _proCodeUnlockedAt = unlockedAt;
+      }
+      return result;
+    } finally {
+      _isRedeemingProCode = false;
+      notifyListeners();
+    }
+  }
 
   Future<void> init() async {
     await _load();
     await loadAppVersion();
     await _initNotifications();
+    // Khởi tạo RevenueCat bất đồng bộ để không chặn cold start;
+    // UI và cache SharedPreferences tự cập nhật qua ChangeNotifier.
+    unawaited(billing.init());
     loaded = true;
     notifyListeners();
     await rescheduleAll();
@@ -180,6 +300,17 @@ class ThuocStore extends ChangeNotifier {
     }
   }
 
+  /// Tiêu thụ yêu cầu mở luồng mua hộp mới từ widget (trả về medicineId,
+  /// chuỗi rỗng nếu tự chọn thuốc hết trong tủ, hoặc null nếu không có).
+  Future<String?> consumeOpenRefill() async {
+    try {
+      const channel = MethodChannel('thuoc_vui/reminders');
+      return await channel.invokeMethod<String>('consumeOpenRefill');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     // QUAN TRỌNG (1.2.14): SharedPreferences của Dart giữ cache trong bộ nhớ.
@@ -189,6 +320,11 @@ class ThuocStore extends ChangeNotifier {
     // prefs.reload() bắt Dart đọc lại từ file, nên check-in từ nút thông
     // báo / widget mới hiện trong app khi mở lại hoặc chuyển tab.
     try { await prefs.reload(); } catch (_) {}
+    _proCodeUnlocked = prefs.getBool(proCodeUnlockedPrefKey) ?? false;
+    final savedUnlockedAt = prefs.getString(proCodeUnlockedAtPrefKey);
+    _proCodeUnlockedAt =
+        savedUnlockedAt != null ? DateTime.tryParse(savedUnlockedAt) : null;
+    _revenueCatProCached = prefs.getBool(revenueCatProCachedPrefKey) ?? false;
     final raw = prefs.getString(_storageKey);
     if (raw == null || raw.isEmpty) {
       medicines = [];
@@ -511,6 +647,15 @@ class ThuocStore extends ChangeNotifier {
     final perDay = med.times.length * perDose;
     if (perDay <= 0) return null;
     return remaining ~/ perDay;
+  }
+
+  /// Kiểm tra thuốc sắp hết hoặc đã hết (<= 0 viên hoặc còn đủ <= 7 ngày).
+  /// Trả false khi thuốc không theo dõi số viên (`totalPills <= 0`).
+  bool isLowStock(Medicine med) {
+    final remaining = remainingPills(med);
+    if (remaining == null) return false;
+    if (remaining <= 0) return true;
+    return (daysSupply(med) ?? 999) <= 7;
   }
 
   /// Câu nhắc mua thuốc cho 1 thuốc, null nếu không cần nhắc (còn nhiều
@@ -924,11 +1069,13 @@ class ThuocStore extends ChangeNotifier {
     await rescheduleAll();
   }
 
-  Future<void> addMedicine(Medicine med) async {
+  Future<bool> addMedicine(Medicine med) async {
+    if (!canAddMedicine) return false;
     medicines.add(med);
     await _save();
     notifyListeners();
     await rescheduleAll();
+    return true;
   }
 
   Future<void> updateMedicine(Medicine med) async {
@@ -1204,6 +1351,41 @@ class ThuocStore extends ChangeNotifier {
     return earned;
   }
 
+  /// Hậu tố hiển thị tồn kho trên dòng chi tiết đã uống của widget (`done_detail`).
+  /// Khi hết thuốc (`rem == 0`) thì gợi ý chạm để mua hộp mới thay vì báo còn không viên.
+  String widgetDoneRemainingSuffix(Medicine med) {
+    final rem = remainingPills(med);
+    if (rem == null) return '';
+    if (rem <= 0) {
+      return tr(
+        ' • 🛒 Hết thuốc — chạm để mua hộp mới',
+        ' • 🛒 Out of stock — tap to buy a new box',
+      );
+    }
+    final days = daysSupply(med);
+    final hasDays = days != null && days > 0;
+    return tr(
+      ' • Còn $rem viên${hasDays ? ' (đủ $days ngày)' : ''}',
+      ' • $rem ${enPlural(rem, 'pill', 'pills')} left${hasDays ? ' (enough for $days ${enPlural(days, 'day', 'days')})' : ''}',
+    );
+  }
+
+  /// Hậu tố hiển thị tồn kho cho liều tiếp theo trên widget (`next_time`).
+  String widgetNextRemainingSuffix(Medicine med) {
+    final nextRem = remainingPills(med);
+    if (nextRem == null) return '';
+    if (nextRem <= 0) {
+      return tr(
+        ' • 🛒 Hết thuốc — chạm để mua hộp mới',
+        ' • 🛒 Out of stock — tap to buy a new box',
+      );
+    }
+    return tr(
+      ' • Còn $nextRem viên',
+      ' • $nextRem ${enPlural(nextRem, 'pill', 'pills')} left',
+    );
+  }
+
   /// Đẩy dữ liệu hôm nay lên widget màn hình chính.
   Future<void> updateHomeWidget() async {
     try {
@@ -1283,24 +1465,25 @@ class ThuocStore extends ChangeNotifier {
                   ? tr('Chưa có thuốc — chạm để thêm thuốc', 'No medicines yet — tap to add')
                   : tr('🎉 Đã xong hôm nay!', '🎉 All done for today!'))
               : '${next.medicine.formEmoji} ${next.medicine.name} — ${next.medicine.dose}');
-      final nextRem = next == null ? null : remainingPills(next.medicine);
       await HomeWidget.saveWidgetData<String>(
           'next_time',
           next == null
               ? ''
               : '${tr('Lúc', 'At')} ${next.time} • ${next.medicine.mealLabel}'
-                  '${nextRem != null ? tr(' • Còn $nextRem viên', ' • $nextRem ${enPlural(nextRem, 'pill', 'pills')} left') : ''}');
+                  '${widgetNextRemainingSuffix(next.medicine)}');
       // 1.2.33: cờ hết thuốc cho nút widget — widget đọc cờ này để mờ
       // nút "Đã uống lần này" khi lần tiếp theo đã hết thuốc.
+      final nextOutOfStock = next != null && (remainingPills(next.medicine) ?? 1) <= 0;
       await HomeWidget.saveWidgetData<String>('next_out_of_stock',
-          next != null && (remainingPills(next.medicine) ?? 1) <= 0 ? '1' : '0');
+          nextOutOfStock ? '1' : '0');
       // Chi tiết lịch hôm nay sau khi đã xong (1.2.15): mỗi lần đã uống
       // một khối 2 dòng, giống thẻ Lịch uống hôm nay trong app:
       // dòng 1 thuốc + giờ dự kiến + trước/sau ăn, dòng 2 đã uống lúc
-      // mấy giờ + còn bao nhiêu viên. Giới hạn 3 lần đầu để widget
-      // không tràn khi một ngày có nhiều lần uống.
+      // mấy giờ + còn bao nhiêu viên (hoặc gợi ý mua hộp mới nếu còn 0 viên).
+      // Giới hạn 3 lần đầu để widget không tràn khi một ngày có nhiều lần uống.
       final doneSlots = slots.where(_isCompleted).toList();
       final doneLines = <String>[];
+      final doneOutMedIds = <String>[];
       for (final s in doneSlots.take(3)) {
         final log = logs[s.key];
         final at = log != null && log.at.isNotEmpty ? DateTime.tryParse(log.at) : null;
@@ -1310,14 +1493,8 @@ class ThuocStore extends ChangeNotifier {
         final takenStr = log?.status == 'late'
             ? tr('Đã uống trễ lúc $atStr', 'Taken late at $atStr')
             : tr('Đã uống đúng giờ lúc $atStr', 'Taken on time at $atStr');
-        final rem = remainingPills(s.medicine);
-        final days = daysSupply(s.medicine);
-        final remStr = rem != null
-            ? tr(
-                ' • Còn $rem viên${days != null ? ' (đủ $days ngày)' : ''}',
-                ' • $rem ${enPlural(rem, 'pill', 'pills')} left${days != null ? ' (enough for $days ${enPlural(days, 'day', 'days')})' : ''}',
-              )
-            : '';
+        final remStr = widgetDoneRemainingSuffix(s.medicine);
+        doneOutMedIds.add((remainingPills(s.medicine) ?? 1) <= 0 ? s.medicine.id : '');
         doneLines.add('${s.medicine.formEmoji} ${s.medicine.name} — ${s.medicine.dose} • ${tr('Lúc', 'At')} ${s.time} • ${s.medicine.mealLabel}\n$takenStr$remStr');
       }
       if (doneSlots.length > 3) {
@@ -1326,7 +1503,28 @@ class ThuocStore extends ChangeNotifier {
           '… and ${doneSlots.length - 3} more',
         ));
       }
+      String outOfStockMedId = '';
+      if (nextOutOfStock) {
+        outOfStockMedId = next.medicine.id;
+      } else {
+        for (final s in doneSlots) {
+          if ((remainingPills(s.medicine) ?? 1) <= 0) {
+            outOfStockMedId = s.medicine.id;
+            break;
+          }
+        }
+        if (outOfStockMedId.isEmpty) {
+          for (final m in medicines) {
+            if ((remainingPills(m) ?? 1) <= 0) {
+              outOfStockMedId = m.id;
+              break;
+            }
+          }
+        }
+      }
       await HomeWidget.saveWidgetData<String>('done_detail', doneLines.join('\n'));
+      await HomeWidget.saveWidgetData<String>('done_out_med_ids', doneOutMedIds.join('|'));
+      await HomeWidget.saveWidgetData<String>('out_of_stock_med_id', outOfStockMedId);
       await HomeWidget.saveWidgetData<String>('all_done', next == null && slots.isNotEmpty ? '1' : '0');
       await HomeWidget.saveWidgetData<String>('is_empty', slots.isEmpty ? '1' : '0');
       await settings.saveWidgetAppearance();

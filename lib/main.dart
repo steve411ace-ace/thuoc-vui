@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
 import 'add_medicine.dart';
 import 'history.dart';
@@ -9,6 +11,7 @@ import 'home_style.dart';
 import 'models.dart';
 import 'pillflow_style.dart';
 import 'purchases.dart';
+import 'screens/pro_paywall_screen.dart';
 import 'store.dart';
 import 'strings.dart';
 import 'widget_service.dart';
@@ -16,6 +19,11 @@ import 'widget_service.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   HomeWidget.registerInteractivityCallback(widgetInteractivityCallback);
+  try {
+    await Firebase.initializeApp();
+  } catch (e) {
+    debugPrint('Firebase.initializeApp() failed (continuing safely): $e');
+  }
   final store = ThuocStore();
   await store.init();
   runApp(ThuocVuiApp(store: store));
@@ -55,6 +63,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  static const _reminderChannel = MethodChannel('thuoc_vui/reminders');
+
   int _tab = 0;
   DateTime? _selectedHomeDay;
   final _pendingSlots = <String>{};
@@ -74,11 +84,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkPendingAddMedicine());
+    _reminderChannel.setMethodCallHandler(_handleNativeCall);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkPendingWidgetActions());
   }
 
   @override
   void dispose() {
+    _reminderChannel.setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     _cabinetSearchController.dispose();
     _reminderTimer?.cancel();
@@ -89,20 +101,80 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      widget.store.reload();
-      _checkPendingAddMedicine();
+      unawaited(_onAppResumed());
     }
   }
 
-  Future<void> _checkPendingAddMedicine() async {
+  Future<void> _onAppResumed() async {
+    await widget.store.reload();
+    if (!mounted) return;
+    unawaited(widget.store.refreshProEntitlement());
+    await _checkPendingWidgetActions();
+  }
+
+  Future<dynamic> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'onWidgetIntent' && mounted) {
+      await widget.store.reload();
+      if (!mounted) return null;
+      await _checkPendingWidgetActions();
+    }
+    return null;
+  }
+
+  Future<void> _openPaywall([BuildContext? navContext]) async {
+    await Navigator.of(navContext ?? context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ProPaywallScreen(store: widget.store),
+      ),
+    );
+  }
+
+  Future<void> _checkPendingWidgetActions() async {
     if (!mounted) return;
     final openAdd = await widget.store.consumeOpenAddMedicine();
     if (openAdd && mounted) {
       await _openAdd();
+      return;
+    }
+    final refillMedId = await widget.store.consumeOpenRefill();
+    if (refillMedId != null && mounted) {
+      await _openRefillFromWidget(refillMedId);
     }
   }
 
+  Future<void> _openRefillFromWidget(String medId) async {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    Medicine? target;
+    if (medId.isNotEmpty) {
+      for (final med in widget.store.medicines) {
+        if (med.id == medId) {
+          target = med;
+          break;
+        }
+      }
+    }
+    target ??= widget.store.medicines
+        .where((med) => (widget.store.remainingPills(med) ?? 1) <= 0)
+        .firstOrNull;
+    target ??= widget.store.medicines.where(_lowStock).firstOrNull;
+    target ??= widget.store.medicines.firstOrNull;
+    setState(() {
+      _tab = 4;
+      _cabinetFilter = 'all';
+      _cabinetQuery = '';
+      _cabinetSearchController.clear();
+    });
+    if (target == null) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await _handleRefill(target);
+  }
+
   Future<void> _openAdd([Medicine? existing]) async {
+    if (existing == null && !widget.store.canAddMedicine) {
+      await _openPaywall();
+      return;
+    }
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -110,7 +182,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           existing: existing,
           onSave: (med) async {
             if (existing == null) {
-              await widget.store.addMedicine(med);
+              final added = await widget.store.addMedicine(med);
+              if (!added) {
+                if (pageContext.mounted &&
+                    ModalRoute.of(pageContext)?.isCurrent == true) {
+                  Navigator.pop(pageContext);
+                }
+                if (mounted) {
+                  await _openPaywall();
+                }
+                return;
+              }
             } else {
               await widget.store.updateMedicine(med);
             }
@@ -714,15 +796,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ];
   }
 
-  bool _lowStock(Medicine med) => (widget.store.daysSupply(med) ?? 999) <= 7;
+  bool _lowStock(Medicine med) => widget.store.isLowStock(med);
 
   Widget _lowStockAlertBanner(ThuocStore store, ColorScheme scheme) {
-    final low =
-        store.medicines.where((med) => med.refillWarning && _lowStock(med));
+    final low = store.medicines
+        .where((med) => med.refillWarning && _lowStock(med))
+        .toList();
     if (low.isEmpty) return const SizedBox.shrink();
-    final med = low.first;
+    final med = low.firstWhere(
+      (m) => (store.remainingPills(m) ?? 1) <= 0,
+      orElse: () => low.first,
+    );
     final remaining = store.remainingPills(med) ?? 0;
+    final outOfStock = remaining <= 0;
     final perDose = med.pillsPerDose > 0 ? med.pillsPerDose : 1;
+    final dosesLeft = remaining ~/ perDose;
     final ink = scheme.brightness == Brightness.dark
         ? const Color(0xFFFDBA74)
         : const Color(0xFF9A3412);
@@ -742,16 +830,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                    remaining == 0
+                    outOfStock
                         ? tr('Hết thuốc: ${med.name}', 'Out of stock: ${med.name}')
                         : tr('Sắp hết: ${med.name}', 'Running low: ${med.name}'),
                     style: TextStyle(
                         fontWeight: FontWeight.bold, color: ink, fontSize: 13)),
                 Text(
-                    remaining == 0
-                        ? tr('Đã hết liều trong tủ thuốc', 'No doses left in your cabinet')
-                        : tr('Chỉ còn ${remaining ~/ perDose} liều trong tủ thuốc',
-                            'Only ${remaining ~/ perDose} ${enPlural(remaining ~/ perDose, 'dose', 'doses')} left in your cabinet'),
+                    outOfStock
+                        ? tr('Đã hết thuốc — mua hộp mới ngay nhé!',
+                            'Out of stock — buy a new box soon!')
+                        : dosesLeft > 0
+                            ? tr('Chỉ còn $dosesLeft liều trong tủ thuốc',
+                                'Only $dosesLeft ${enPlural(dosesLeft, 'dose', 'doses')} left in your cabinet')
+                            : tr('Chỉ còn $remaining viên trong tủ thuốc',
+                                'Only $remaining ${enPlural(remaining, 'pill', 'pills')} left in your cabinet'),
                     style: TextStyle(fontSize: 11, color: ink)),
               ],
             ),
@@ -759,7 +851,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           TextButton(
             onPressed: () => _handleRefill(med),
             style: TextButton.styleFrom(foregroundColor: ink),
-            child: Text(tr('Bổ sung', 'Refill')),
+            child: Text(outOfStock
+                ? tr('Mua hộp mới', 'Buy a new box')
+                : tr('Bổ sung', 'Refill')),
           ),
         ],
       ),
@@ -916,7 +1010,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 else ...[
                   if (locked)
                     PopupMenuItem(
-                        value: 'refill', child: Text(tr('Bổ sung', 'Refill')))
+                        value: 'refill',
+                        child: Text(tr('Mua hộp mới', 'Buy a new box')))
                   else
                     PopupMenuItem(
                         value: 'snooze',
@@ -1162,6 +1257,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final remaining = store.remainingPills(med);
     final days = store.daysSupply(med);
     final low = _lowStock(med);
+    final outOfStock = remaining != null && remaining <= 0;
+    final prompt = store.buyPrompt(med);
     final barColor = low ? pillOrange : Color(med.color);
     final warningInk = scheme.brightness == Brightness.dark
         ? const Color(0xFFFDBA74)
@@ -1182,12 +1279,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 if (remaining != null) ...[
                   const SizedBox(width: 8),
                   Text(
-                      tr('Còn $remaining/${med.totalPills} viên',
-                          '$remaining/${med.totalPills} pills left'),
+                      outOfStock
+                          ? tr('Hết thuốc', 'Out of stock')
+                          : tr('Còn $remaining/${med.totalPills} viên',
+                              '$remaining/${med.totalPills} pills left'),
                       style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: low ? warningInk : scheme.onSurfaceVariant)),
+                          color: outOfStock
+                              ? scheme.error
+                              : (low ? warningInk : scheme.onSurfaceVariant))),
                 ],
                 if (low) ...[
                   const SizedBox(width: 6),
@@ -1202,7 +1303,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: () => _handleRefill(med),
-                    child: Text(tr('+ Nạp', '+ Refill'),
+                    child: Text(
+                        outOfStock
+                            ? tr('Mua hộp mới', 'Buy a new box')
+                            : tr('+ Nạp', '+ Refill'),
                         style: const TextStyle(
                             fontSize: 11, fontWeight: FontWeight.bold)),
                   ),
@@ -1229,12 +1333,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               Text('${med.dose} · ${med.times.join(', ')} · ${med.mealTiming}',
                   style:
                       TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
-              if (days != null)
+              if (outOfStock && prompt != null)
+                Text('🛒 $prompt',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: warningInk))
+              else if (days != null && days > 0) ...[
                 Text(
                     tr('Đủ $days ngày',
                         'Enough for $days ${enPlural(days, 'day', 'days')}'),
                     style: TextStyle(
                         fontSize: 11, color: scheme.onSurfaceVariant)),
+                if (prompt != null)
+                  Text('🛒 $prompt',
+                      style: TextStyle(fontSize: 11, color: warningInk)),
+              ] else if (prompt != null)
+                Text('🛒 $prompt',
+                    style: TextStyle(fontSize: 11, color: warningInk)),
               if (med.note.isNotEmpty)
                 Text(med.note,
                     style: TextStyle(
@@ -1496,6 +1612,98 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ],
             ),
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // 3b. Thuốc Vui Pro
+        HomeSectionLabel(tr('THUỐC VUI PRO', 'THUỐC VUI PRO')),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                key: const Key('settings_pro_tile'),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                leading: HomeTileIcon(
+                  store.isPro
+                      ? Icons.workspace_premium_rounded
+                      : Icons.star_outline_rounded,
+                ),
+                title: Text(tr('Thuốc Vui Pro', 'Thuốc Vui Pro')),
+                subtitle: Text(
+                  store.isPro
+                      ? (store.isProUnlockedByCode
+                          ? tr(
+                              'Pro · Đã mở Pro bằng mã Pro',
+                              'Pro · Unlocked with Pro code',
+                            )
+                          : tr(
+                              'Pro · Đã mua qua Google Play',
+                              'Pro · Purchased via Google Play',
+                            ))
+                      : tr(
+                          'Miễn phí · Tối đa 1 thuốc',
+                          'Free · Up to 1 medicine',
+                        ),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: store.isPro
+                            ? scheme.surfaceAccent
+                            : scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        store.isPro ? 'PRO' : tr('Miễn phí', 'Free'),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: store.isPro
+                              ? scheme.onPrimary
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.chevron_right, color: muted),
+                  ],
+                ),
+                onTap: () => _openPaywall(context),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const Key('settings_restore_purchases_button'),
+                    icon: const Icon(Icons.restore, size: 18),
+                    label: Text(tr('Khôi phục giao dịch', 'Restore purchases')),
+                    onPressed: store.isBillingBusy
+                        ? null
+                        : () async {
+                            final result = await store.restorePurchases();
+                            if (!context.mounted) return;
+                            await showBillingResultDialog(
+                              context,
+                              plan: store.selectedPlan,
+                              result: result,
+                              isRestore: true,
+                            );
+                          },
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 16),

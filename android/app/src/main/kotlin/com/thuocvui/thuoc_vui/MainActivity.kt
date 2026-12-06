@@ -12,6 +12,9 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
   private var pendingOpenAddMedicine = false
+  private var pendingOpenRefill = false
+  private var pendingRefillMedId = ""
+  private var reminderChannel: MethodChannel? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -22,6 +25,12 @@ class MainActivity : FlutterActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     captureWidgetIntent(intent)
+    if (pendingOpenAddMedicine || pendingOpenRefill) {
+      try {
+        reminderChannel?.invokeMethod("onWidgetIntent", null)
+      } catch (_: Exception) {
+      }
+    }
   }
 
   private fun captureWidgetIntent(intent: Intent?) {
@@ -31,6 +40,13 @@ class MainActivity : FlutterActivity() {
       pendingOpenAddMedicine = true
       intent.removeExtra(ThuocVuiWidgetProvider.EXTRA_OPEN_ADD_MEDICINE)
     }
+    if (intent.action == ThuocVuiWidgetProvider.ACTION_OPEN_REFILL ||
+        intent.getBooleanExtra(ThuocVuiWidgetProvider.EXTRA_OPEN_REFILL, false)) {
+      pendingOpenRefill = true
+      pendingRefillMedId = intent.getStringExtra(ThuocVuiWidgetProvider.EXTRA_REFILL_MED_ID) ?: ""
+      intent.removeExtra(ThuocVuiWidgetProvider.EXTRA_OPEN_REFILL)
+      intent.removeExtra(ThuocVuiWidgetProvider.EXTRA_REFILL_MED_ID)
+    }
   }
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -39,8 +55,9 @@ class MainActivity : FlutterActivity() {
     // AlarmManager cho ReReminderReceiver. Receiver này kiểm tra log lúc
     // báo mới hiện, nên bấm đã uống ở app, widget hay thông báo đều
     // dừng báo lại cho lần đó.
-    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "thuoc_vui/reminders")
-        .setMethodCallHandler { call, result ->
+    val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "thuoc_vui/reminders")
+    reminderChannel = channel
+    channel.setMethodCallHandler { call, result ->
           try {
             when (call.method) {
               "scheduleReReminders" -> {
@@ -106,6 +123,16 @@ class MainActivity : FlutterActivity() {
                 val shouldOpen = pendingOpenAddMedicine
                 pendingOpenAddMedicine = false
                 result.success(shouldOpen)
+              }
+              "consumeOpenRefill" -> {
+                if (pendingOpenRefill) {
+                  val medId = pendingRefillMedId
+                  pendingOpenRefill = false
+                  pendingRefillMedId = ""
+                  result.success(medId)
+                } else {
+                  result.success(null)
+                }
               }
               "getAppVersion" -> {
                 val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

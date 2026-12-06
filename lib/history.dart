@@ -645,8 +645,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     if (lateText != null)
                       Text(lateText, style: TextStyle(color: ink)),
                     if (remaining != null)
-                      Text(tr('Còn lại: $remaining viên',
-                          'Remaining: $remaining ${enPlural(remaining, 'pill', 'pills')}')),
+                      Text(
+                        remaining <= 0
+                            ? tr('🛒 Hết thuốc — mua hộp mới ngay nhé!',
+                                '🛒 Out of stock — buy a new box soon!')
+                            : tr('Còn lại: $remaining viên',
+                                'Remaining: $remaining ${enPlural(remaining, 'pill', 'pills')}'),
+                      ),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(

@@ -312,4 +312,145 @@ void main() {
 
     expect(File('test/goldens/purchase_history_verify.png').existsSync(), isTrue);
   });
+
+  testWidgets(
+      '(d) new purchase dialog pre-fills latest positive price for same medicine (skipping 0)',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _mockHomeWidget();
+    final med = _makeMedicine('med_1', 'Viên');
+    final store = ThuocStore()
+      ..loaded = true
+      ..medicines = [med]
+      ..purchases = const [
+        PurchaseRecord(
+          id: 'p1',
+          medicineId: 'med_1',
+          medicineName: 'Viên',
+          date: '2025-12-31',
+          boxes: 1,
+          pricePerBox: 180000,
+        ),
+        PurchaseRecord(
+          id: 'p2',
+          medicineId: 'med_1',
+          medicineName: 'Viên',
+          date: '2026-11-26',
+          boxes: 1,
+          pricePerBox: 210000,
+        ),
+        PurchaseRecord(
+          id: 'p3',
+          medicineId: 'med_1',
+          medicineName: 'Viên',
+          date: '2026-12-01',
+          boxes: 1,
+          pricePerBox: 0,
+        ),
+      ];
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: HomePalette.light.themeWithCustomColor(HomePalette.defaultCustomColor),
+        home: PurchaseHistoryScreen(store: store),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Ghi lần mua'));
+    await tester.pumpAndSettle();
+
+    final priceField = find.widgetWithText(TextFormField, 'Đơn giá mỗi vỉ (đ)');
+    expect(tester.widget<TextFormField>(priceField).controller?.text, '210.000');
+  });
+
+  testWidgets(
+      '(e) new purchase dialog falls back to latest positive price when past purchases have different medicineId',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _mockHomeWidget();
+    final recreatedMed = _makeMedicine('med_new', 'Viên');
+    final store = ThuocStore()
+      ..loaded = true
+      ..medicines = [recreatedMed]
+      ..purchases = const [
+        PurchaseRecord(
+          id: 'p1',
+          medicineId: 'med_deleted_old',
+          medicineName: 'Viên',
+          date: '2025-12-31',
+          boxes: 33,
+          pricePerBox: 190000,
+        ),
+        PurchaseRecord(
+          id: 'p2',
+          medicineId: 'med_deleted_old',
+          medicineName: 'Viên',
+          date: '2026-11-26',
+          boxes: 1,
+          pricePerBox: 210000,
+        ),
+      ];
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: HomePalette.light.themeWithCustomColor(HomePalette.defaultCustomColor),
+        home: PurchaseHistoryScreen(store: store),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Ghi lần mua'));
+    await tester.pumpAndSettle();
+
+    final priceField = find.widgetWithText(TextFormField, 'Đơn giá mỗi vỉ (đ)');
+    expect(tester.widget<TextFormField>(priceField).controller?.text, '210.000');
+  });
+
+  testWidgets(
+      '(f) switching dropdown to a medicine without history keeps current 210.000 price',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _mockHomeWidget();
+    final medA = _makeMedicine('med_a', 'Viên');
+    final medB = _makeMedicine('med_b', 'Thuốc mới');
+    final store = ThuocStore()
+      ..loaded = true
+      ..medicines = [medA, medB]
+      ..purchases = const [
+        PurchaseRecord(
+          id: 'p1',
+          medicineId: 'med_a',
+          medicineName: 'Viên',
+          date: '2026-11-26',
+          boxes: 1,
+          pricePerBox: 210000,
+        ),
+      ];
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: HomePalette.light.themeWithCustomColor(HomePalette.defaultCustomColor),
+        home: PurchaseHistoryScreen(store: store),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Ghi lần mua'));
+    await tester.pumpAndSettle();
+
+    final priceField = find.widgetWithText(TextFormField, 'Đơn giá mỗi vỉ (đ)');
+    expect(tester.widget<TextFormField>(priceField).controller?.text, '210.000');
+
+    // Switch dropdown to med_b (no purchase history)
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thuốc mới').last);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<TextFormField>(priceField).controller?.text, '210.000');
+  });
 }

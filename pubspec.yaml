@@ -1,7 +1,7 @@
 name: thuoc_vui
 description: "Thuốc Vui - Nhắc nhở lịch uống thuốc hàng ngày, phong cách hoạt hình vui nhộn."
 publish_to: "none"
-version: 1.2.62+66
+version: 1.2.64+69
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -19,6 +19,10 @@ dependencies:
   # previous Kotlin 1.8 compiler could not read. 0.7.0 uses Kotlin 1.9,
   # Glance 1.0.0 and compileSdk 34 in its Android library module.
   home_widget: 0.7.0
+  purchases_flutter: ^11.0.7
+  firebase_core: ^3.8.1
+  cloud_firestore: ^5.5.0
+  http: ^1.6.0
 
 dev_dependencies:
   flutter_test:

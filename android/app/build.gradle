@@ -1,6 +1,7 @@
 plugins {
     id "com.android.application"
     id "kotlin-android"
+    id "com.google.gms.google-services"
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id "dev.flutter.flutter-gradle-plugin"
 }
@@ -75,6 +76,14 @@ android {
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    // Tắt lint lúc build release: AGP lintVitalAnalyzeRelease lỗi
+    // "For input string: 37.0" trên các plugin (firebase_core, cloud_firestore,
+    // flutter_local_notifications) — lỗi của lint, không phải của code.
+    // (DeckTap dùng cách này; TapDesk local build cũng tắt lint release.)
+    lint {
+        checkReleaseBuilds = false
     }
 
     buildTypes {
